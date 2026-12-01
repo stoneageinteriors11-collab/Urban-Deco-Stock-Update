@@ -584,6 +584,41 @@ function applyLayout(p, layout) {
     variants: p.variants.map((v, i) => ({ ...v, values: layout.values[i], fileColour: layout.rows[i].fileValue, fixedColour: layout.rows[i].fixedColour })) };
 }
 
+/**
+ * Colour still "Default" on every variant and nothing found (no CFS finish / colour, staff left it empty):
+ * create the product without a colour option — Shopify's "Title: Default Title" when no option is left.
+ * null when a variant has a real colour, or the variants would only differ by colour.
+ */
+function dropUnknownColour(p, fix) {
+  const ci = p.optionNames.findIndex(n => COLOUR_OPT_RE.test(n));
+  if (ci < 0) return null;
+  const vals = fixedValues(p, fix);
+  if (!vals.every(v => isDefault(v[ci]))) return null;
+  const keep = p.optionNames.map((_, i) => i).filter(i => i !== ci);
+  const rest = vals.map(v => keep.map(i => v[i]));
+  if (keep.length && new Set(rest.map(v => v.join(' / '))).size !== rest.length) return null;
+  if (!keep.length && p.variants.length > 1) return null;
+  return { ...p, optionNames: keep.length ? keep.map(i => p.optionNames[i]) : ['Title'],
+    variants: p.variants.map((v, k) => ({ ...v, values: keep.length ? rest[k] : ['Default Title'], fileColour: v.values[ci] })) };
+}
+
+// ── Range images (the CFS ranges export: vTitle, vImage, eStatus) ────────────
+// Same picture and size (600×600, "3-" prefix) as the existing Urban Deco range collections
+const RANGE_IMAGE_BASE = 'https://images.choicefurnituresuperstore.co.uk/images';
+const rangeImageUrl = (brandId, file) => `${RANGE_IMAGE_BASE}/${brandId}/3-${file}`;
+/** normTitle(range title) → { title, image, status } — Active ranges win over Display / Trade / Inactive ones with the same name */
+function rangeImageIndex(rows) {
+  const rank = s => ({ active: 0, display: 1, trade: 2 }[lc(s)] ?? 3);
+  const out = new Map();
+  for (const r of rows) {
+    const title = decodeEntities(t(r.vTitle)), image = t(r.vImage);
+    if (!title || !image) continue;
+    const k = normTitle(title), prev = out.get(k);
+    if (!prev || rank(r.eStatus) < rank(prev.status)) out.set(k, { title, image, status: t(r.eStatus) });
+  }
+  return out;
+}
+
 // ── Checks ───────────────────────────────────────────────────────────────────
 const isUrl = s => /^https?:\/\/[^\s]+$/i.test(String(s || ''));
 /** Problems that stop a product (errors) and things to look at (warnings) */
@@ -606,7 +641,8 @@ function checkProduct(p, { fix, existsHandles = new Set(), existsSkus = new Set(
     errors.push(`Repeated option values: ${groups.slice(0, 3).map(g => `${g.n} variants would all be "${g.value}"`).join('; ')}${groups.length > 3 ? '…' : ''}`
       + ' — Shopify needs every variant to have a different value (see "Why" and the variant list below)');
   }
-  if (vals.some(vs => vs.some(x => isDefault(x)))) errors.push('Needs a colour: the own colour is still "Default"');
+  // Shopify's own "Title: Default Title" (product without options) is not a missing colour
+  if (vals.some(vs => vs.some((x, i) => isDefault(x) && !/^title$/i.test(p.optionNames[i] || '')))) errors.push('Needs a colour: the own colour is still "Default"');
   if (p.images.some(im => !isUrl(im.src))) warnings.push('Some photo links in the file are not web addresses');
   if (!t(p.body)) warnings.push('No description');
   if (!category) warnings.push(`No Shopify category found for Type "${p.type || '(blank)'}" — left empty`);
@@ -719,7 +755,8 @@ module.exports = {
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
   isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
-  convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS,
+  convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
+  RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,
   COMPARE_AT_KEY, IMPORT_MF, productSetInput, exportPhotoRecords, toCsv, categoryFor,
 };

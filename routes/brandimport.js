@@ -379,7 +379,42 @@ async function brandStock(brand) {
 function shapeFor(s, p, plan = s.plan) {
   const fix = plan.fixes.get(p.handle);
   const layout = B.styleLayout(p, fix, { styleOf: sku => plan.stock?.styles?.get(sku) || null, styleEdits: (s.styleEdits || {})[p.handle] || {}, finishEdits: (s.finishEdits || {})[p.handle] || {} });
-  return layout ? { p: B.applyLayout(p, layout), fix: null, layout } : { p, fix, layout: null };
+  if (layout) return { p: B.applyLayout(p, layout), fix: null, layout };
+  // colour still "Default" and nothing found → created without a colour option
+  const bare = B.dropUnknownColour(p, fix);
+  return bare ? { p: bare, fix: null, layout: null, noColour: true } : { p, fix, layout: null };
+}
+
+// ── Range images: the CFS ranges export, uploaded once (kept on disk until the server restarts) ──
+const RANGE_IMAGES_FILE = path.join(RUN_DIR, '..', 'range-images.json');
+let rangeImages = null;   // { index: Map, fileName, at }
+function loadRangeImages() {
+  if (rangeImages) return rangeImages;
+  try {
+    const j = JSON.parse(fs.readFileSync(RANGE_IMAGES_FILE, 'utf8'));
+    rangeImages = { ...j, index: new Map(j.index) };
+  } catch (_) { rangeImages = null; }
+  return rangeImages;
+}
+function saveRangeImages() {
+  try { fs.writeFileSync(RANGE_IMAGES_FILE, JSON.stringify({ ...rangeImages, index: [...rangeImages.index] })); } catch (e) { console.warn(`  ⚠ Could not save the range images file: ${e.message}`); }
+}
+const rangeImagesInfo = () => { const r = loadRangeImages(); return r ? { fileName: r.fileName, at: r.at, ranges: r.index.size } : null; };
+/** Range / brand-category collections get the CFS range picture (matched by the CFS range name) */
+function attachRangeImages(s) {
+  const ri = loadRangeImages();
+  for (const c of s.plan?.collections || []) {
+    if (!['range', 'brand-category'].includes(c.kind) || !c.cfsRange) continue;
+    const hit = ri?.index.get(B.normTitle(B.decodeEntities(c.cfsRange)));
+    c.image = hit ? { src: B.rangeImageUrl(s.brand.id, hit.image), cfsTitle: hit.title } : null;
+    c.imageMissing = !!ri && !hit;
+  }
+}
+async function imageReachable(src) {
+  try {
+    const r = await axios.head(src, { timeout: 15000, validateStatus: () => true });
+    return r.status >= 200 && r.status < 300 && /^image\//i.test(String(r.headers?.['content-type'] || 'image/'));
+  } catch (_) { return false; }
 }
 function rowFor(s, p0, ctx) {
   const origFix = ctx.fixes.get(p0.handle);
@@ -400,6 +435,10 @@ function rowFor(s, p0, ctx) {
   const dupHit = chk.errors.find(e => /^Already in the store/.test(e));
   const needs = chk.errors.some(e => /^Needs a colour/.test(e));
   let status = dupHit ? 'in-store' : needs && chk.errors.length === 1 ? 'needs-colour' : chk.errors.length ? 'error' : 'ready';
+  if (shaped.noColour && status === 'ready') {
+    status = 'no-colour';   // ticked: created without a colour unless staff type one
+    chk.warnings.unshift('No colour found (no CFS finish or colour in the file) — it will be created without a colour option. Type one above if you know it.');
+  }
   if (shaped.layout && status === 'ready') {
     status = 'needs-check';   // unticked until staff have looked at the Finish + Style split
     chk.warnings.unshift('Made into two options, Finish + Style, from the CFS styles — check the variant list, then tick it to create');
@@ -424,7 +463,7 @@ function rowFor(s, p0, ctx) {
   if (noHome) chk.warnings.push(`Not in any existing category collection${homes.room.length ? ` (only ${homes.room.join(', ')})` : ''} — tick a NEW collection for it in step 3 if needed`);
   return {
     handle: p.handle, title: s.titles[p.handle] || p.title, fileTitle: p.title, status, errors: chk.errors, warnings: chk.warnings,
-    colours: [...new Set(vals.map(v => v[ci]))], options: p0.optionNames, variants: p.variants.length,
+    colours: shaped.noColour ? [] : [...new Set(vals.map(v => v[ci]))], options: p0.optionNames, variants: p.variants.length,
     priceMin: prices.length ? Math.min(...prices) : null, priceMax: prices.length ? Math.max(...prices) : null,
     photosInFile: p.images.length, type: p.type, category: category?.name || '', categoryFrom: category?.from || '',
     cfsCategories: B.categoryGroups(p).main, range: p.range, collections, homes: homes.category, noHome, tags, variantRows, ownCfsId: ownId,
@@ -432,7 +471,7 @@ function rowFor(s, p0, ctx) {
       ? Object.fromEntries(Object.entries(origFix?.renames || {}).map(([k, r]) => [k, { ...r, to: (shaped.layout.rows.find(x => x.fileValue === r.from) || {}).finish || r.to }]))
       : origFix?.renames || {},
     needs: origFix?.needs || [], ownSkus: B.ownSkus(p), layout: shaped.layout ? shaped.layout.rows : null,
-    include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready',
+    include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready' || status === 'no-colour',
   };
 }
 async function buildPlan(s, client, send = () => {}) {
@@ -456,6 +495,7 @@ async function buildPlan(s, client, send = () => {}) {
   }
   const collections = rangeOwners.size ? B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners }) : draftCols;
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
+  attachRangeImages({ ...s, plan: { collections } });
   const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
   const rows = s.products.map(p => rowFor(s, p, ctx));
   // NEW category names: say where their products already go, so staff can see nothing is left out
@@ -470,7 +510,27 @@ async function buildPlan(s, client, send = () => {}) {
   return s.plan;
 }
 const planOut = (s, plan) => ({ sessionId: s.id, brand: s.brand, rows: plan.rows, collections: plan.collections, counts: plan.counts,
-  stockProblem: plan.stockProblem, stockProducts: plan.stock?.count ?? null });
+  stockProblem: plan.stockProblem, stockProducts: plan.stock?.count ?? null, rangeImages: rangeImagesInfo() });
+
+// The CFS ranges export (vTitle, vImage…) → pictures for the range collections this import creates
+router.post('/range-images', (req, res) => {
+  upload.single('file')(req, res, async err => {
+    try {
+      if (err) throw err;
+      if (!req.file) throw new Error('No file uploaded');
+      const rows = readRows(req.file.buffer, req.file.originalname);
+      if (!rows.length || !('vTitle' in rows[0]) || !('vImage' in rows[0])) throw new Error('This is not the CFS ranges export — it needs the vTitle and vImage columns');
+      rangeImages = { index: B.rangeImageIndex(rows), fileName: req.file.originalname, at: new Date().toISOString() };
+      saveRangeImages();
+      const s = req.body?.sessionId ? sessions.get(req.body.sessionId) : null;
+      if (s?.plan) attachRangeImages(s);
+      const cols = s?.plan?.collections || [];
+      res.json({ ...rangeImagesInfo(), matched: cols.filter(c => c.image).length, missing: cols.filter(c => c.imageMissing).map(c => c.cfsRange),
+        collections: s?.plan ? cols : null });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+});
+router.get('/range-images', (req, res) => res.json({ rangeImages: rangeImagesInfo() }));
 
 router.post('/plan', async (req, res) => {
   const sse = openSse(res);
@@ -582,6 +642,12 @@ router.post('/collections', async (req, res) => {
         } else {
           const input = collectionInput(c, s.brand.vendor, run.id);
           if (!c.smart && productIds.length) input.products = productIds;
+          let imageNote = '';
+          if (c.image?.src) {
+            if (await imageReachable(c.image.src)) { input.image = { src: c.image.src, altText: c.title }; imageNote = ' — with the CFS range picture'; }
+            else imageNote = ' — the CFS range picture could not be found, so no picture';
+          } else if (['range', 'brand-category'].includes(c.kind)) imageNote = c.imageMissing ? ' — no picture (range not in the ranges file)' : ' — no picture (upload the CFS ranges file first)';
+          line.image = input.image?.src || '';
           if (dryRun) {
             line.result = c.smart ? `Would create smart collection (${input.ruleSet.rules.map(r => `${r.column.toLowerCase()} = ${r.condition}`).join(' AND ')}), unpublished`
               : `Would create manual collection with ${productIds.length} product(s) already created (others are added when created), unpublished`;
@@ -595,6 +661,7 @@ router.post('/collections', async (req, res) => {
             line.result = `Created (unpublished) — ${col.handle}`;
             line.collectionId = col.id;
           }
+          line.result += imageNote;
         }
         line.status = dryRun ? 'dry_run' : 'ok';
       } catch (e) {

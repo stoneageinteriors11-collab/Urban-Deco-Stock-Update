@@ -66,6 +66,9 @@
   details summary { cursor: pointer; color: var(--accent-hover); font-size: 13px; margin: 8px 0; }
 .explain{margin:8px 0;padding:10px 12px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.08);border-radius:8px;font-size:13px;line-height:1.5}
 .explain.info{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.08)}
+.s-no-colour b{color:var(--warning)}.t-no-colour{background:rgba(245,158,11,.15);color:var(--warning)}
+.rimg{margin:8px 0;padding:10px 12px;border:1px dashed var(--border);border-radius:8px}
+img.rthumb{width:40px;height:40px;object-fit:cover;border-radius:4px;float:left;margin:0 8px 0 0}
 .s-needs-check b{color:var(--warning)}.t-needs-check{background:rgba(245,158,11,.15);color:var(--warning)}
 table.vt input.styleIn,table.vt input.finishIn{width:200px;padding:3px 6px}
 .explain p{margin:4px 0}.explain ul{margin:4px 0 4px 18px;padding:0}.explain li{margin:3px 0}
@@ -143,6 +146,11 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <p class="help">Category names become <b>tags</b>, so the existing smart collections pick the products up by themselves (checked against each collection's real rules).
       Ranges become <b>Urban Deco {Range}</b> (smart: tag = "{Brand} {Range}", like the other brands). Brand + category groups become <b>Urban Deco {code} {Category}</b> (smart: tag + vendor).
       New collections are created <b>unpublished</b>. Seasonal / sale names are never used. Unticked NEW category names are only needed for products marked "no category collection".</p>
+    <div class="rimg">
+      <b>Range pictures</b> <span class="muted small">— upload the CFS ranges export (ranges_export_….csv). New range collections get their CFS range picture (600×600, like your other ranges). Upload it again after the app restarts.</span>
+      <div class="row"><input type="file" id="rangeFile" accept=".csv,.xlsx,.xls"><button class="btn secondary small" onclick="uploadRangeImages()">📤 Upload ranges file</button></div>
+      <div id="rangeImgStatus" class="small muted"></div>
+    </div>
     <div class="scroll"><table><thead><tr><th></th><th>Collection</th><th>Kind</th><th>Status</th><th>Products</th><th>How</th></tr></thead><tbody id="colRows"></tbody></table></div>
     <details><summary id="otherSummary">Other category names (not needed, unticked)</summary>
       <div class="scroll"><table><tbody id="colOther"></tbody></table></div></details>
@@ -339,7 +347,7 @@ function gotPlan(p) {
   renderStats(); renderRows(); renderCollections();
   ['c3', 'c4'].forEach(c => $(c).classList.remove('off'));
 }
-const STATUS_TEXT = { ready: 'Ready', 'needs-check': 'Needs checking', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
+const STATUS_TEXT = { ready: 'Ready', 'no-colour': 'No colour', 'needs-check': 'Needs checking', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
 function renderStats() {
   const c = plan.rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
   const homeless = plan.rows.filter(r => r.noHome).length;
@@ -355,7 +363,7 @@ function shownRows() {
 function renderRows() {
   const rows = shownRows();
   $('planRows').innerHTML = rows.slice(0, 600).map(r => `<tr class="click" onclick="showDetail('${esc(r.handle)}')">
-    <td onclick="event.stopPropagation()"><input type="checkbox" ${selected.has(r.handle) ? 'checked' : ''} ${!['ready', 'needs-check'].includes(r.status) ? 'disabled' : ''} onchange="toggleSel('${esc(r.handle)}', this.checked)"></td>
+    <td onclick="event.stopPropagation()"><input type="checkbox" ${selected.has(r.handle) ? 'checked' : ''} ${!['ready', 'no-colour', 'needs-check'].includes(r.status) ? 'disabled' : ''} onchange="toggleSel('${esc(r.handle)}', this.checked)"></td>
     <td><b>${esc(r.title)}</b><div class="muted small">${esc(r.handle)}</div></td>
     <td><span class="tag t-${r.status}">${STATUS_TEXT[r.status] || r.status}</span>${r.warnings.length ? `<div class="warnl small">${r.warnings.length} to check</div>` : ''}</td>
     <td>${r.colours.map(esc).join(', ')}</td><td>${r.variants}</td>
@@ -365,7 +373,7 @@ function renderRows() {
   $('selCount').textContent = `${selected.size} ticked to create`;
 }
 function toggleSel(h, on) { if (on) selected.add(h); else selected.delete(h); post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, include: on }).catch(() => {}); $('selCount').textContent = `${selected.size} ticked to create`; }
-function selectAllShown(on) { for (const r of shownRows()) if (r.status === 'ready') { if (on) selected.add(r.handle); else selected.delete(r.handle); } renderRows(); }
+function selectAllShown(on) { for (const r of shownRows()) if (r.status === 'ready' || r.status === 'no-colour') { if (on) selected.add(r.handle); else selected.delete(r.handle); } renderRows(); }
 // Plain explanation for "Repeated option values", built from the product's variants
 function repeatedHelp(r) {
   const rep = (r.variantRows || []).filter(v => v.repeated);
@@ -465,10 +473,27 @@ const HOMELESS = c => c.kind === 'category' && c.withoutHome ? `<div class="warn
 function colRow(c) {
   const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
   return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
-    <td><b>${esc(c.title)}</b>${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
+    <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy">` : ''}<b>${esc(c.title)}</b>${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
     <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}${HOMELESS(c)}</td></tr>`;
 }
+function rangeImgText(ri, extra = '') {
+  $('rangeImgStatus').innerHTML = ri ? `Using <b>${esc(ri.fileName)}</b> (${ri.ranges} ranges, uploaded ${new Date(ri.at).toLocaleString()})${extra}` : 'No ranges file uploaded yet — new ranges are created without a picture.';
+}
+async function uploadRangeImages() {
+  const f = $('rangeFile').files[0];
+  if (!f) return rangeImgText(null, '');
+  const fd = new FormData(); fd.append('file', f); if (session) fd.append('sessionId', session.sessionId);
+  $('rangeImgStatus').textContent = `Reading ${f.name}…`;
+  try {
+    const r = await fetch(`${API}/range-images`, { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    if (plan && j.collections) { plan.collections = j.collections; renderCollections(); }
+    rangeImgText(j, plan ? ` — ${j.matched} collection(s) here have a picture${j.missing.length ? `; not in the file: ${esc(j.missing.join(', '))}` : ''}` : '');
+  } catch (e) { $('rangeImgStatus').innerHTML = `<span class="errl">${esc(e.message)}</span>`; }
+}
 function renderCollections() {
+  rangeImgText(plan.rangeImages);
   const main = plan.collections.filter(c => c.group !== 'other'), other = plan.collections.filter(c => c.group === 'other');
   const order = { range: 0, 'brand-category': 1, category: 2 };
   $('colRows').innerHTML = main.sort((a, b) => order[a.kind] - order[b.kind] || a.title.localeCompare(b.title)).map(colRow).join('');
@@ -496,7 +521,7 @@ async function refreshPlan() { await runPlan(); }
 // ── 4. Create ──
 async function runCreate() {
   const n = Math.max(1, Number($('batch').value) || 25);
-  const handles = plan.rows.filter(r => selected.has(r.handle) && ['ready', 'needs-check'].includes(r.status)).map(r => r.handle).slice(0, n);
+  const handles = plan.rows.filter(r => selected.has(r.handle) && ['ready', 'no-colour', 'needs-check'].includes(r.status)).map(r => r.handle).slice(0, n);
   if (!handles.length) return setStatus('createStatus', 'No Ready products ticked in step 2', 'err');
   const dryRun = $('createDry').checked;
   if (!dryRun && !confirm(`Create ${handles.length} product(s) as Draft in Shopify?`)) return;

@@ -159,6 +159,31 @@ t('Finish + Style: one colour sold in several CFS styles is split into two optio
   assert.deepStrictEqual(B.styleLayout(vg, fix, { styleOf, finishEdits: { 'UD-166480-17228106': 'Dark Walnut' } }).values[2], ['Dark Walnut', 'Mirror Only']);
 });
 
+t('no colour found: created without a colour option (only when no variant has a real colour)', () => {
+  const one = { ...bed, optionNames: ['Color'], variants: [{ ...bed.variants[0], values: ['Default'] }] };
+  const bare = B.dropUnknownColour(one, undefined);
+  assert.deepStrictEqual(bare.optionNames, ['Title']); assert.deepStrictEqual(bare.variants[0].values, ['Default Title']);
+  assert.deepStrictEqual(B.checkProduct(bare, {}).errors.filter(e => /colour/i.test(e)), []);
+  assert.deepStrictEqual(B.productSetInput(bare, { fix: null, metafields: [], currency: 'GBP', vendor: 'X' }).productOptions.map(o => o.name), ['Title']);
+  // Color + Size, colour unknown everywhere → keep Size only
+  const sized = { ...bed, optionNames: ['Color', 'Size'], variants: bed.variants.map((v, i) => ({ ...v, values: ['Default', `Size ${i}`] })) };
+  assert.deepStrictEqual(B.dropUnknownColour(sized, undefined).optionNames, ['Size']);
+  // a typed / found colour → nothing dropped
+  assert.strictEqual(B.dropUnknownColour(one, { renames: { 0: { from: 'Default', to: 'Oak' } } }), null);
+  // other variants have real colours → still needs a colour
+  const mixed = { ...bed, optionNames: ['Color'], variants: [{ ...bed.variants[0], values: ['Default'] }, { ...bed.variants[1], values: ['Grey'] }] };
+  assert.strictEqual(B.dropUnknownColour(mixed, undefined), null);
+});
+t('range pictures: CFS ranges file → 600×600 picture link, Active range wins', () => {
+  const idx = B.rangeImageIndex([
+    { vTitle: 'Kelston House Solana', vImage: 'old.jpg', eStatus: 'Inactive' },
+    { vTitle: 'Kelston House Solana', vImage: '1793699934Kelston-House-Solana.jpg', eStatus: 'Active' },
+    { vTitle: 'Giner Y Colomer &amp; Co', vImage: 'x.jpg', eStatus: 'Active' }, { vTitle: 'No Picture', vImage: '', eStatus: 'Active' }]);
+  assert.strictEqual(idx.get(B.normTitle('Kelston House Solana')).image, '1793699934Kelston-House-Solana.jpg');
+  assert(idx.has(B.normTitle('Giner Y Colomer & Co'))); assert(!idx.has(B.normTitle('No Picture')));
+  assert.strictEqual(B.rangeImageUrl(249, '1793699934Kelston-House-Solana.jpg'), 'https://images.choicefurnituresuperstore.co.uk/images/249/3-1793699934Kelston-House-Solana.jpg');
+});
+
 // ── Collections ──
 t('collections: range smart (tag = brand range), brand-category smart (tag + vendor), existing found', () => {
   const store = [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', smart: true, tags: ['Beds'], vendors: [] }];

@@ -40,6 +40,8 @@ const throttled = () => ({ data: { errors: [{ message: 'Throttled', extensions: 
   extensions: { cost: { requestedQueryCost: 100, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 0, restoreRate: 100 } } } } });
 const recOf = x => (x.record ? { id: 'mf', value: JSON.stringify(x.record) } : null);
 const parseOr = q => [...q.matchAll(/(handle|sku):'((?:[^'\\]|\\.)*)'/g)].map(m => [m[1], m[2]]);
+const heads = [];
+axios.head = async url => { heads.push(url); return /\/images\/249\/3-.*\.jpg$/.test(url) ? { status: 200, headers: { 'content-type': 'image/jpeg' } } : { status: 404, headers: {} }; };
 axios.post = async (url, body) => {
   const q = body.query, v = body.variables || {};
   if (/shop \{ id metafield/.test(q)) return ok({ shop: { id: 'gid://shopify/Shop/1', metafield: shop.meta ? { value: shop.meta } : null } });
@@ -84,7 +86,7 @@ axios.post = async (url, body) => {
   if (/collection\(id/.test(q)) return ok({ collection: { products: { nodes: [] } } });
   if (/collectionCreate/.test(q)) {
     const id = `gid://shopify/Collection/${shop.next++}`;
-    shop.collections.push({ id, title: v.input.title, handle: v.input.handle, ruleSet: v.input.ruleSet || null, record: JSON.parse(v.input.metafields[0].value), products: v.input.products || [] });
+    shop.collections.push({ id, title: v.input.title, handle: v.input.handle, ruleSet: v.input.ruleSet || null, record: JSON.parse(v.input.metafields[0].value), products: v.input.products || [], image: v.input.image || null });
     return ok({ collectionCreate: { collection: { id, title: v.input.title, handle: v.input.handle }, userErrors: [] } });
   }
   if (/collectionDelete/.test(q)) { shop.collections = shop.collections.filter(c => c.id !== v.input.id); shop.deleted.push(v.input.id); return ok({ collectionDelete: { deletedCollectionId: v.input.id, userErrors: [] } }); }
@@ -223,6 +225,18 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
         s.plan.fixes = require('../utils/brandImport').fixDefaults(s.products, { cfsName: sku => s.plan.stock?.names.get(sku) || null, edits: s.edits });
       }
     });
+    await t('range pictures: the CFS ranges file is read and the range gets its picture', async () => {
+      const bad = new FormData(); bad.append('sessionId', sessionId); bad.append('file', new Blob(['a,b\n1,2\n']), 'wrong.csv');
+      let r = await fetch(P('/range-images'), { method: 'POST', body: bad });
+      assert.strictEqual(r.status, 400); assert(/vTitle and vImage/.test((await r.json()).error));
+      const fd = new FormData(); fd.append('sessionId', sessionId);
+      fd.append('file', new Blob(['iRangeId,vTitle,vImage,eStatus\n11377,"Kelston House Solana",1793699934Kelston-House-Solana.jpg,Active\n']), 'ranges_export.csv');
+      r = await fetch(P('/range-images'), { method: 'POST', body: fd }); const j = await r.json();
+      assert.strictEqual(r.status, 200, JSON.stringify(j)); assert.strictEqual(j.ranges, 1); assert.strictEqual(j.matched, 1);
+      const range = j.collections.find(c => c.kind === 'range');
+      assert.strictEqual(range.image.src, 'https://images.choicefurnituresuperstore.co.uk/images/249/3-1793699934Kelston-House-Solana.jpg');
+      plan.collections = j.collections;
+    });
     let colRun;
     await t('collections: dry run changes nothing; live creates the range (smart, tag = the brand range) unpublished with a run record', async () => {
       const key = plan.collections.find(c => c.kind === 'range').key;
@@ -233,6 +247,8 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(last.type, 'done', JSON.stringify(last));
       const made = shop.collections.find(c => c.title === 'Urban Deco Solana');
       assert(made && made.ruleSet && made.ruleSet.rules[0].condition === 'Kelston House Solana', 'smart range collection');
+      assert.strictEqual(made.image?.src, 'https://images.choicefurnituresuperstore.co.uk/images/249/3-1793699934Kelston-House-Solana.jpg', 'range picture set');
+      assert(/with the CFS range picture/.test(last.log[0].result), last.log[0].result);
       assert.strictEqual(made.record.runId, last.runId);
       assert(!shop.published.includes(made.id), 'not published');
       colRun = last.runId;
