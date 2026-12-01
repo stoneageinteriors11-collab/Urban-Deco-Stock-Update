@@ -1602,8 +1602,69 @@ async function reattachPhotos(client, productId, mediaIds, orderBefore = []) {
   return { reattached: toAttach.length, alreadyThere: mediaIds.filter(id => attached.has(id)).length, missing };
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// Brand import — photos for NEW products, with exactly the same engine as Apply
+// ════════════════════════════════════════════════════════════════════════════
+// Photos come from the CFS gallery feed (or the backup gallery file — getFeed's normal order).
+// CFS products that are in neither get the export file's own photos (extraRecords, built by
+// utils/brandImport.exportPhotoRecords); the result says which ones ("photos from export file").
+// The 5-photo limit, white-background / non-square filters, alt text = colour, variant photos and the
+// picture check are all buildProductPlan / applyOne, unchanged. No backup zip: a new product has no
+// photos to lose.
+function feedWithExtras(feed, extraRecords) {
+  const byId = new Map(feed.byId);
+  const fromExport = [];
+  for (const [id, rec] of extraRecords || []) if (!byId.has(String(id))) { byId.set(String(id), rec); fromExport.push(String(id)); }
+  return { feed: { ...feed, byId }, fromExport };
+}
+function importSession({ skipWhiteBg, skipNonSquare }) {
+  return { id: newId('plan'), raw: {}, choices: {}, include: {}, replaceMode: false, cfsHash: {}, shopHash: {},
+    skipWhiteBg: !!skipWhiteBg, skipNonSquare: !!skipNonSquare };
+}
+async function hashFor(session, product, feed, check) {
+  const urls = [];
+  for (const v of product.variants?.nodes || []) {
+    const parsed = core.parseUdSku(v.sku); const rec = parsed && feed.byId.get(parsed.cfsId);
+    if (rec) for (const u of [rec.mainImage, ...(rec.galleryImages || [])]) if (u && !session.cfsHash[u]) urls.push(u);
+  }
+  if (!urls.length) return;
+  const tmp = new Map(); await hashUrls(urls, tmp, null, check);
+  for (const [u, h] of tmp) session.cfsHash[u] = h;
+}
+/**
+ * Dry run for a product that doesn't exist yet.
+ *   draft: { handle, title, options: [{name, values}], variants: [{ sku, title, selectedOptions }] }
+ * Returns { plan, fromExport, feedSource }
+ */
+async function importPhotoPlan({ draft, extraRecords, skipWhiteBg, skipNonSquare, check }) {
+  const base = await getFeed();
+  const { feed, fromExport } = feedWithExtras(base, extraRecords);
+  const id = `new:${draft.handle}`;
+  const product = { id, handle: draft.handle, title: draft.title, status: 'DRAFT', featuredMedia: null, media: { nodes: [] },
+    options: draft.options.map((o, i) => ({ name: o.name, position: i + 1, values: o.values })),
+    variants: { nodes: draft.variants.map((v, i) => ({ id: `${id}:${i}`, sku: v.sku, title: v.title, position: i + 1, selectedOptions: v.selectedOptions, media: { nodes: [] } })) },
+    metafield: null };
+  const session = importSession({ skipWhiteBg, skipNonSquare });
+  session.raw[id] = product;
+  await hashFor(session, product, feed, check);
+  return { plan: planFor(session, id, feed), fromExport, feedSource: base.source };
+}
+/** Live: run Apply's applyOne for a product that was just created (no photos yet). */
+async function importPhotoApply({ client, productId, extraRecords, skipWhiteBg, skipNonSquare, jobId, send = () => {} }) {
+  const base = await getFeed();
+  const { feed, fromExport } = feedWithExtras(base, extraRecords);
+  const product = await fetchProduct(client, productId);
+  if (!product) throw new Error('Product not found after creating it');
+  const session = importSession({ skipWhiteBg, skipNonSquare });
+  session.raw[productId] = product;
+  await hashFor(session, product, feed);
+  const job = { id: jobId || newId('job'), backupId: null };
+  const result = await applyOne({ client, session, feed, pid: productId, job, backup: { snapshot: snapshotOf(product) }, send });
+  return { ...result, fromExport, feedSource: base.source };
+}
+
 router.helpers = { graphqlClient, gql, openSse, startRun, stopCheck, endRun, buildRemovalPlan, loadRemovalPlan, backupCovers, detachPhotos, reattachPhotos,
-  isBusy: () => activeRun };
+  isBusy: () => activeRun, importPhotoPlan, importPhotoApply };
 router._visualFingerprint = visualFingerprint;
 router._getFeed = getFeed;                     // exposed for tests // exposed for tests
 module.exports = router;

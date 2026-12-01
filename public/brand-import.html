@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Import New Brand</title>
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #222636; --border: #2e3248;
+    --accent: #6366f1; --accent-hover: #818cf8; --danger: #ef4444; --success: #22c55e;
+    --warning: #f59e0b; --info: #38bdf8; --text: #e2e8f0; --text-muted: #94a3b8; --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; padding: 24px 16px 80px; }
+  .container { max-width: 1280px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; flex-wrap: wrap; }
+  header .logo { width: 42px; height: 42px; background: var(--accent); border-radius: 10px; display: grid; place-items: center; font-size: 22px; }
+  header h1 { font-size: 20px; } header p { font-size: 13px; color: var(--text-muted); }
+  header a { color: var(--accent-hover); text-decoration: none; font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+  .card.off { opacity: .5; pointer-events: none; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
+  .card-title .num { background: var(--accent); color: #fff; border-radius: 6px; padding: 1px 8px; }
+  .help { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .btn { border: none; border-radius: 8px; padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer; color: #fff; background: var(--accent); }
+  .btn:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  .btn.danger { background: var(--danger); } .btn.small { padding: 4px 10px; font-size: 12px; }
+  label.chk { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; font-size: 13px; }
+  input[type=text], input[type=number], select { background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 10px; font: inherit; }
+  input[type=text] { min-width: 220px; } input.wide { min-width: 380px; } input.code { min-width: 0; width: 70px; text-transform: uppercase; }
+  .status { font-size: 13px; color: var(--text-muted); margin-top: 8px; min-height: 20px; white-space: pre-wrap; }
+  .status.err { color: var(--danger); } .status.ok { color: var(--success); }
+  .bar { height: 6px; background: var(--surface2); border-radius: 99px; overflow: hidden; margin-top: 8px; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin: 12px 0; }
+  .stat { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; cursor: pointer; }
+  .stat.on { border-color: var(--accent); }
+  .stat b { font-size: 20px; display: block; } .stat span { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
+  .s-ready b { color: var(--success); } .s-needs-colour b { color: var(--warning); } .s-error b, .s-in-store b { color: var(--danger); } .s-created b { color: var(--info); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); z-index: 1; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr.click:hover td { background: var(--surface2); cursor: pointer; }
+  .tag { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 4px; text-transform: uppercase; white-space: nowrap; }
+  .t-ready, .t-ok, .t-created, .t-exists, .t-done { background: rgba(34,197,94,.12); color: var(--success); }
+  .t-dry_run, .t-new, .t-created_photo_problem { background: rgba(56,189,248,.15); color: var(--info); }
+  .t-needs-colour, .t-near, .t-warning { background: rgba(245,158,11,.15); color: var(--warning); }
+  .t-error, .t-in-store, .t-failed { background: rgba(239,68,68,.15); color: var(--danger); }
+  .t-skipped { background: rgba(148,163,184,.15); color: var(--text-muted); }
+  .scroll { max-height: 560px; overflow: auto; }
+  .banner { border-radius: 8px; padding: 10px 14px; font-size: 13px; margin: 8px 0; background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.35); color: var(--warning); }
+  .banner.info { background: rgba(56,189,248,.1); border-color: rgba(56,189,248,.35); color: var(--info); }
+  .muted { color: var(--text-muted); } .small { font-size: 12px; } .warnl { color: var(--warning); } .errl { color: var(--danger); }
+  .hidden { display: none !important; }
+  .detail { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin: 10px 0; }
+  .detail h3 { font-size: 14px; margin-bottom: 8px; }
+  .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); background: #fff; }
+  .thumbs .x { position: relative; } .thumbs .x span { position: absolute; left: 2px; bottom: 2px; font-size: 9px; background: rgba(0,0,0,.7); padding: 0 3px; border-radius: 3px; }
+  details summary { cursor: pointer; color: var(--accent-hover); font-size: 13px; margin: 8px 0; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="logo">➕</div>
+    <div>
+      <h1>Import new brand</h1>
+      <p>CFS brand export → Draft products and collections in Shopify. Nothing goes live until you set it Active.</p>
+    </div>
+    <a href="/brands.html" style="margin-left:auto">🏷️ Other Brands</a>
+    <a href="/">← Back to Urban Deco tool</a>
+  </header>
+
+  <!-- 1. Brand -->
+  <div class="card" id="c1">
+    <div class="card-title"><span class="num">1</span> Brand</div>
+    <p class="help">Type the brand name or its CFS brand ID, then press Find. The app downloads the brand's export file from CFS by itself.</p>
+    <div class="row">
+      <input type="text" id="brandQuery" placeholder="Brand name or CFS brand ID, e.g. Modum or 368" onkeydown="if(event.key==='Enter')findBrand()">
+      <button class="btn" id="findBtn" onclick="findBrand()">Find</button>
+    </div>
+    <div id="brandChoices"></div>
+    <div class="status" id="brandStatus"></div>
+    <div class="bar hidden" id="loadBar"><div style="width:30%"></div></div>
+    <div id="uploadBox" class="detail hidden">
+      <h3>Upload export file instead</h3>
+      <p class="help" id="uploadHelp">Use the CFS export file (.csv, or .xlsx) for this brand. It is only kept in memory for this import.</p>
+      <div class="row"><input type="file" id="uploadFile" accept=".csv,.xlsx,.xls"><button class="btn secondary" onclick="uploadFile()">Upload and check</button></div>
+    </div>
+    <div id="brandBox" class="detail hidden">
+      <h3 id="fileLine"></h3>
+      <div id="similarWarn" class="banner hidden"></div>
+      <div class="row">
+        <label>Vendor name in Shopify <input type="text" id="vendorInput"></label>
+        <label>Short code <input type="text" class="code" id="codeInput" maxlength="3" title="Used in collection names like 'Urban Deco MO Dining Chairs'"></label>
+        <label>Stock rule <select id="ruleInput"></select></label>
+        <button class="btn" onclick="saveBrand()">Confirm brand</button>
+      </div>
+      <div class="status" id="saveStatus"></div>
+      <p class="help small">Confirming saves the brand in Shopify, so the stock update, product codes, Image Sync and the Other Brands page work for it too.</p>
+      <div class="row"><a class="small" href="#" onclick="showUpload(true);return false">Use an uploaded file instead…</a></div>
+    </div>
+  </div>
+
+  <!-- 2. Planner -->
+  <div class="card off" id="c2">
+    <div class="card-title"><span class="num">2</span> Import planner (read-only)</div>
+    <p class="help">Checks every product in the file: colours, categories, duplicates, stock feed, metafields. Nothing is changed.</p>
+    <div class="row"><button class="btn" id="planBtn" onclick="runPlan()">▶ Run planner</button> <a id="planCsv" class="small hidden" href="#">⬇ Download plan (CSV)</a></div>
+    <div class="status" id="planStatus"></div>
+    <div id="planOut" class="hidden">
+      <div class="stats" id="planStats"></div>
+      <div class="row">
+        <input type="text" id="fText" placeholder="Search title / handle" oninput="renderRows()">
+        <select id="fType" onchange="renderRows()"><option value="">All categories</option></select>
+        <select id="fCfs" onchange="renderRows()"><option value="">All CFS categories</option></select>
+        <select id="fRange" onchange="renderRows()"><option value="">All ranges</option></select>
+        <label class="chk"><input type="checkbox" id="selAll" onchange="selectAllShown(this.checked)"> Tick all shown</label>
+        <span class="muted small" id="selCount"></span>
+      </div>
+      <div class="scroll"><table><thead><tr><th></th><th>Product</th><th>Status</th><th>Colours</th><th>Variants</th><th>Price</th><th>Photos in file</th><th>Category</th><th>Collections</th></tr></thead><tbody id="planRows"></tbody></table></div>
+      <div id="detail"></div>
+    </div>
+  </div>
+
+  <!-- 3. Collections -->
+  <div class="card off" id="c3">
+    <div class="card-title"><span class="num">3</span> Collections</div>
+    <p class="help">Category names become <b>tags</b>, so existing smart collections pick the products up by themselves. Ranges become
+      <b>Urban Deco {Range}</b> (manual). Brand + category groups become <b>Urban Deco {code} {Category}</b> (smart: tag + vendor).
+      New collections are created <b>unpublished</b>. Seasonal / sale names are never used. Create collections <b>before</b> products, so the products are added to the ranges.</p>
+    <div class="scroll"><table><thead><tr><th></th><th>Collection</th><th>Kind</th><th>Status</th><th>Products</th><th>How</th></tr></thead><tbody id="colRows"></tbody></table></div>
+    <details><summary id="otherSummary">Other category names (not needed, unticked)</summary>
+      <div class="scroll"><table><tbody id="colOther"></tbody></table></div></details>
+    <div class="row" style="margin-top:10px">
+      <label class="chk"><input type="checkbox" id="colDry" checked> Dry run</label>
+      <button class="btn" id="colBtn" onclick="runCollections()">▶ Create ticked collections</button>
+      <button class="btn danger hidden" id="colStop" onclick="stopRun()">■ Stop</button>
+    </div>
+    <div class="status" id="colStatus"></div>
+    <div class="scroll"><table><tbody id="colLog"></tbody></table></div>
+  </div>
+
+  <!-- 4. Create products -->
+  <div class="card off" id="c4">
+    <div class="card-title"><span class="num">4</span> Create products (as Draft)</div>
+    <p class="help">Creates the ticked <b>Ready</b> products as <b>Draft</b>: details, variants, prices, barcodes, metafields, stock from the CFS feed,
+      sales channels, then photos with Image Sync (main + first 4 per colour). A product is never created twice.</p>
+    <div class="row">
+      <label>Batch size <input type="number" id="batch" value="25" min="1" max="200" style="width:80px"></label>
+      <label class="chk"><input type="checkbox" id="skipWhite"> Skip white-background photos</label>
+      <label class="chk"><input type="checkbox" id="skipSquare"> Skip non-square photos</label>
+      <label class="chk"><input type="checkbox" id="createDry" checked> Dry run</label>
+      <button class="btn" id="createBtn" onclick="runCreate()">▶ Create next batch</button>
+      <button class="btn danger hidden" id="createStop" onclick="stopRun()">■ Stop</button>
+    </div>
+    <div class="status" id="createStatus"></div>
+    <div class="bar"><div id="createBar"></div></div>
+    <div class="scroll"><table><thead><tr><th>Product</th><th>Result</th><th>Details</th></tr></thead><tbody id="createLog"></tbody></table></div>
+  </div>
+
+  <!-- 5. Review & go live -->
+  <div class="card off" id="c5">
+    <div class="card-title"><span class="num">5</span> Review &amp; go live</div>
+    <p class="help">Open some drafts in Shopify, tick them as checked, then set them Active. Undo puts them back to Draft.</p>
+    <div class="row">
+      <button class="btn secondary" onclick="loadReview()">↻ Load drafts</button>
+      <label class="chk"><input type="checkbox" id="revAll" onchange="document.querySelectorAll('.revSel').forEach(c=>c.checked=this.checked)"> Select all</label>
+      <label class="chk"><input type="checkbox" id="actDry" checked> Dry run</label>
+      <button class="btn" onclick="runActivate()">Set selected to Active</button>
+      <button class="btn secondary" onclick="retryPhotos()">Retry photos for selected</button>
+    </div>
+    <div class="status" id="revStatus"></div>
+    <div class="scroll"><table><thead><tr><th></th><th>Product</th><th>Status</th><th>Photos</th><th>Stock</th><th>Checked</th></tr></thead><tbody id="revRows"></tbody></table></div>
+    <h3 style="margin-top:16px;font-size:14px">Collections created by imports</h3>
+    <div class="row" style="margin-top:6px">
+      <button class="btn secondary" onclick="loadCreatedCollections()">↻ Load</button>
+      <label class="chk"><input type="checkbox" id="pubDry" checked> Dry run</label>
+      <button class="btn" onclick="runPublish()">Publish selected collections</button>
+    </div>
+    <div class="status" id="pubStatus"></div>
+    <div class="scroll"><table><tbody id="pubRows"></tbody></table></div>
+    <p class="help small" style="margin-top:10px">After going live, run the brand's <a href="/brands.html">product codes</a> step and the <a href="/image-sync.html">Image Sync</a> check as usual.</p>
+  </div>
+
+  <!-- 6. Runs & undo -->
+  <div class="card">
+    <div class="card-title"><span class="num">6</span> Runs, logs &amp; undo</div>
+    <p class="help">Every live run is saved here and can be downloaded. Keep the download: the server forgets files when it restarts. Upload it again to undo later.
+      Undo only touches what that run made or changed.</p>
+    <div class="row">
+      <button class="btn secondary" onclick="loadRuns()">↻ Load runs</button>
+      <input type="file" id="runFile" accept=".json"><button class="btn secondary" onclick="uploadRun()">Upload run file</button>
+    </div>
+    <div class="status" id="runStatus"></div>
+    <div class="scroll"><table><tbody id="runRows"></tbody></table></div>
+  </div>
+</div>
+
+<script>
+const API = '/api/brand-import';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const thumb = u => !u ? '' : u.includes('cdn.shopify.com') ? u + (u.includes('?') ? '&' : '?') + 'width=160' : `/api/images/thumb?u=${encodeURIComponent(u)}`;
+const money = n => n == null ? '' : '£' + Number(n).toFixed(2);
+let brandId = null, session = null, plan = null, runId = null, filterStatus = '', selected = new Set(), rules = {};
+
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+async function stream(url, body, onEvent) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const p of parts) {
+      if (!p.startsWith('data: ')) continue;
+      const ev = JSON.parse(p.slice(6));
+      if (ev.type === 'run') runId = ev.runId;
+      onEvent(ev);
+    }
+  }
+}
+function setStatus(id, msg, cls = '') { $(id).className = 'status ' + cls; $(id).textContent = msg; }
+async function stopRun() { if (runId) await post(`${API}/stop`, { runId }); }
+
+// ── 1. Brand ──
+(async () => {
+  try { const j = await (await fetch(`${API}/brands`)).json(); rules = j.rules || {};
+    $('ruleInput').innerHTML = Object.entries(rules).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  } catch (_) {}
+})();
+async function findBrand() {
+  $('brandChoices').innerHTML = ''; showUpload(false); $('brandBox').classList.add('hidden');
+  try {
+    const j = await post(`${API}/find`, { query: $('brandQuery').value });
+    if (j.notFound) return setStatus('brandStatus', j.message, 'err');
+    if (j.choices) {
+      $('brandChoices').innerHTML = '<p class="help">Did you mean:</p>' + j.choices.map(b => `<button class="btn secondary small" onclick="loadBrand(${b.id})">${esc(b.vendor)} (${b.id})</button> `).join('');
+      return setStatus('brandStatus', '');
+    }
+    loadBrand(j.brandId, j.brand);
+  } catch (e) { setStatus('brandStatus', e.message, 'err'); }
+}
+async function loadBrand(id, info) {
+  brandId = id; $('brandChoices').innerHTML = '';
+  setStatus('brandStatus', `Brand ${info ? info.vendor + ' ' : ''}(CFS ID ${id}) — getting the export from CFS…`);
+  $('loadBar').classList.remove('hidden'); $('findBtn').disabled = true;
+  try {
+    await stream(`${API}/load`, { brandId: id }, ev => {
+      if (ev.type === 'status') setStatus('brandStatus', ev.message);
+      else if (ev.type === 'done') gotSession(ev);
+      else if (ev.type === 'error') {
+        setStatus('brandStatus', ev.message, 'err');
+        showUpload(true, ev.exportPage);
+      }
+    });
+  } catch (e) { setStatus('brandStatus', e.message, 'err'); showUpload(true); }
+  $('loadBar').classList.add('hidden'); $('findBtn').disabled = false;
+}
+function showUpload(on, page) {
+  $('uploadBox').classList.toggle('hidden', !on);
+  if (page) $('uploadHelp').innerHTML = `Open the <a href="${esc(page)}" target="_blank" style="color:var(--accent-hover)">CFS export page</a> in your browser, wait for it to finish, download the CSV, then upload it here. It is only kept in memory for this import.`;
+}
+async function uploadFile() {
+  const f = $('uploadFile').files[0];
+  if (!f) return setStatus('brandStatus', 'Choose the file first', 'err');
+  if (!brandId) { const q = $('brandQuery').value.trim(); if (/^\d+$/.test(q)) brandId = Number(q); else return setStatus('brandStatus', 'Find the brand first (name or CFS brand ID)', 'err'); }
+  const fd = new FormData(); fd.append('brandId', brandId); fd.append('file', f);
+  setStatus('brandStatus', `Checking ${f.name}…`);
+  const r = await fetch(`${API}/upload`, { method: 'POST', body: fd });
+  const j = await r.json();
+  if (!r.ok) return setStatus('brandStatus', j.error, 'err');
+  showUpload(false); gotSession(j);
+}
+function gotSession(s) {
+  session = s; plan = null; selected = new Set();
+  setStatus('brandStatus', `Loaded from ${s.source}`, 'ok');
+  $('fileLine').textContent = `${s.fileName}${s.fileDate ? ' — dated ' + s.fileDate : ''}: ${s.fileVendor} · ${s.products} products · ${s.variants} variants · ${s.images} photos in the file`;
+  $('vendorInput').value = s.brand.vendor; $('codeInput').value = s.brand.code; $('ruleInput').value = s.brand.rule || 'as-is';
+  $('ruleInput').disabled = $('vendorInput').disabled = !!(s.brand.setUp && !s.brand.saved) ? false : false;
+  $('similarWarn').classList.toggle('hidden', !(s.similarVendors || []).length);
+  if ((s.similarVendors || []).length) $('similarWarn').textContent = `Similar vendor names already in the store: ${s.similarVendors.join(', ')}. Check the spelling — the stock update matches products by vendor name.`;
+  $('saveStatus').textContent = s.brand.saved ? 'This brand is already set up.' : 'Not saved yet — press Confirm brand.';
+  $('brandBox').classList.remove('hidden');
+  ['c2', 'c5'].forEach(c => $(c).classList.remove('off'));
+  $('planOut').classList.add('hidden'); $('planCsv').classList.add('hidden');
+}
+async function saveBrand() {
+  try {
+    const j = await post(`${API}/brand`, { sessionId: session.sessionId, vendor: $('vendorInput').value, code: $('codeInput').value, rule: $('ruleInput').value });
+    session.brand = j.brand; setStatus('saveStatus', `Saved: ${j.brand.vendor} (${j.brand.code}). Run the planner again if it was already run.`, 'ok');
+  } catch (e) { setStatus('saveStatus', e.message, 'err'); }
+}
+
+// ── 2. Planner ──
+async function runPlan() {
+  $('planBtn').disabled = true; setStatus('planStatus', 'Starting…');
+  try {
+    await stream(`${API}/plan`, { sessionId: session.sessionId }, ev => {
+      if (ev.type === 'status') setStatus('planStatus', ev.message);
+      else if (ev.type === 'warn') setStatus('planStatus', ev.message, 'err');
+      else if (ev.type === 'error') setStatus('planStatus', ev.message, 'err');
+      else if (ev.type === 'done') gotPlan(ev);
+    });
+  } catch (e) { setStatus('planStatus', e.message, 'err'); }
+  $('planBtn').disabled = false;
+}
+function gotPlan(p) {
+  plan = p; selected = new Set(p.rows.filter(r => r.include).map(r => r.handle));
+  setStatus('planStatus', `${p.rows.length} products checked${p.stockProblem ? ' — CFS stock feed problem: ' + p.stockProblem : ` — CFS stock feed: ${p.stockProducts} products`}`, p.stockProblem ? 'err' : 'ok');
+  $('planOut').classList.remove('hidden'); $('planCsv').classList.remove('hidden'); $('planCsv').href = `${API}/plan/${session.sessionId}/csv`;
+  const opts = (sel, vals, label) => { $(sel).innerHTML = `<option value="">${label}</option>` + [...new Set(vals)].filter(Boolean).sort().map(v => `<option>${esc(v)}</option>`).join(''); };
+  opts('fType', p.rows.map(r => r.category), 'All categories');
+  opts('fCfs', p.rows.flatMap(r => r.cfsCategories), 'All CFS categories');
+  opts('fRange', p.rows.map(r => r.range), 'All ranges');
+  renderStats(); renderRows(); renderCollections();
+  ['c3', 'c4'].forEach(c => $(c).classList.remove('off'));
+}
+const STATUS_TEXT = { ready: 'Ready', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
+function renderStats() {
+  const c = plan.rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
+  $('planStats').innerHTML = [['', 'All', plan.rows.length], ...Object.keys(STATUS_TEXT).filter(k => c[k]).map(k => [k, STATUS_TEXT[k], c[k]])]
+    .map(([k, l, n]) => `<div class="stat s-${k} ${filterStatus === k ? 'on' : ''}" onclick="filterStatus='${k}';renderStats();renderRows()"><b>${n}</b><span>${l}</span></div>`).join('');
+}
+function shownRows() {
+  const q = $('fText').value.toLowerCase(), ty = $('fType').value, cf = $('fCfs').value, rg = $('fRange').value;
+  return plan.rows.filter(r => (!filterStatus || r.status === filterStatus) && (!q || (r.title + ' ' + r.handle).toLowerCase().includes(q))
+    && (!ty || r.category === ty) && (!cf || r.cfsCategories.includes(cf)) && (!rg || r.range === rg));
+}
+function renderRows() {
+  const rows = shownRows();
+  $('planRows').innerHTML = rows.slice(0, 600).map(r => `<tr class="click" onclick="showDetail('${esc(r.handle)}')">
+    <td onclick="event.stopPropagation()"><input type="checkbox" ${selected.has(r.handle) ? 'checked' : ''} ${r.status !== 'ready' ? 'disabled' : ''} onchange="toggleSel('${esc(r.handle)}', this.checked)"></td>
+    <td><b>${esc(r.title)}</b><div class="muted small">${esc(r.handle)}</div></td>
+    <td><span class="tag t-${r.status}">${STATUS_TEXT[r.status] || r.status}</span>${r.warnings.length ? `<div class="warnl small">${r.warnings.length} to check</div>` : ''}</td>
+    <td>${r.colours.map(esc).join(', ')}</td><td>${r.variants}</td>
+    <td>${r.priceMin === r.priceMax ? money(r.priceMin) : money(r.priceMin) + '–' + money(r.priceMax)}</td>
+    <td>${r.photosInFile}</td><td class="small">${esc((r.category || '').split('>').pop())}</td><td class="small">${r.collections.map(esc).join(', ')}</td></tr>`).join('')
+    + (rows.length > 600 ? `<tr><td colspan="9" class="muted">… ${rows.length - 600} more — use the filters</td></tr>` : '');
+  $('selCount').textContent = `${selected.size} ticked to create`;
+}
+function toggleSel(h, on) { if (on) selected.add(h); else selected.delete(h); post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, include: on }).catch(() => {}); $('selCount').textContent = `${selected.size} ticked to create`; }
+function selectAllShown(on) { for (const r of shownRows()) if (r.status === 'ready') { if (on) selected.add(r.handle); else selected.delete(r.handle); } renderRows(); }
+function showDetail(h) {
+  const r = plan.rows.find(x => x.handle === h);
+  const needs = r.needs.map(n => `<div class="row"><label>${esc(n.option)} for the own colour: <input type="text" id="col_${esc(n.option)}" placeholder="type the colour"></label><span class="muted small">${esc(n.reason)}</span></div>`).join('');
+  const renames = Object.values(r.renames).map(x => `<div class="small">“${esc(x.from)}” → <b>${esc(x.to)}</b> <span class="muted">(${esc(x.source)})</span></div>`).join('');
+  $('detail').innerHTML = `<div class="detail"><h3>${esc(r.fileTitle)}</h3>
+    <div class="row"><label>Title <input type="text" class="wide" id="editTitle" value="${esc(r.title)}"></label></div>
+    ${renames ? `<div style="margin:6px 0"><b class="small">Colour fixes</b>${renames}</div>` : ''}
+    ${needs}
+    ${r.renames && Object.keys(r.renames).length ? `<div class="row small muted">Change a colour fix: <input type="text" id="col_override" placeholder="colour for the own colour"></div>` : ''}
+    <div class="row"><button class="btn small" onclick="saveEdit('${esc(h)}')">Save changes</button><button class="btn secondary small" onclick="$('detail').innerHTML=''">Close</button></div>
+    ${r.errors.map(e => `<div class="errl small">✗ ${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warnl small">⚠ ${esc(w)}</div>`).join('')}
+    <div class="small" style="margin-top:8px"><b>Category:</b> ${esc(r.category || '(none)')} <span class="muted">(from ${esc(r.categoryFrom || '-')})</span> · <b>Range:</b> ${esc(r.range || '-')}</div>
+    <div class="small"><b>Tags:</b> ${r.tags.map(esc).join(', ')}</div>
+    <div class="small"><b>CFS categories:</b> ${r.cfsCategories.map(esc).join(', ')} · <b>Own SKUs:</b> ${r.ownSkus.map(esc).join(', ')}</div>
+    <p class="muted small" style="margin-top:6px">Run step 4 as a dry run with this product ticked to see the variants, prices, stock and photos it would get.</p></div>`;
+  $('detail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+async function saveEdit(h) {
+  const r = plan.rows.find(x => x.handle === h);
+  const colours = {};
+  for (const n of r.needs) { const v = $('col_' + n.option)?.value; if (v) colours[n.option] = v; }
+  const ov = $('col_override')?.value; if (ov) colours[r.options.find(o => /colou?r|finish|shade/i.test(o)) || r.options[0]] = ov;
+  try {
+    const j = await post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, title: $('editTitle').value, colours });
+    plan.rows = plan.rows.map(x => (x.handle === h ? j.row : x));
+    if (j.row.status === 'ready') selected.add(h);
+    renderStats(); renderRows(); showDetail(h);
+  } catch (e) { alertBox(e.message); }
+}
+function alertBox(m) { setStatus('planStatus', m, 'err'); }
+
+// ── 3. Collections ──
+const HOW = c => c.status === 'exists' ? (c.existing.smart ? 'Exists (smart) — products join by tag' : 'Exists (manual) — products are added')
+  : c.status === 'near' ? `Similar: "${c.near.title}"` : c.status === 'created' ? 'Created in this session'
+  : c.smart ? `New smart: tag = ${(c.rule.tags || []).join(', ')}${c.rule.vendor ? ' AND vendor = ' + c.rule.vendor : ''}` : 'New manual (products added)';
+function colRow(c) {
+  const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
+  return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
+    <td><b>${esc(c.title)}</b>${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
+    <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}</td></tr>`;
+}
+function renderCollections() {
+  const main = plan.collections.filter(c => c.group !== 'other'), other = plan.collections.filter(c => c.group === 'other');
+  const order = { range: 0, 'brand-category': 1, category: 2 };
+  $('colRows').innerHTML = main.sort((a, b) => order[a.kind] - order[b.kind] || a.title.localeCompare(b.title)).map(colRow).join('');
+  $('colOther').innerHTML = other.sort((a, b) => b.products.length - a.products.length).map(colRow).join('');
+  $('otherSummary').textContent = `Other category names (${other.length}, not needed, unticked)`;
+}
+async function runCollections() {
+  const keys = [...document.querySelectorAll('.colSel:checked')].map(c => c.value);
+  const overrides = {};
+  for (const c of plan.collections) if (c.status === 'near' && $('use_' + c.key)?.checked) overrides[c.key] = { useExisting: true };
+  const dryRun = $('colDry').checked;
+  if (!dryRun && !confirm(`Create ${keys.length} collection(s)? New ones start unpublished.`)) return;
+  $('colBtn').disabled = true; $('colStop').classList.remove('hidden'); $('colLog').innerHTML = '';
+  try {
+    await stream(`${API}/collections`, { sessionId: session.sessionId, keys, overrides, dryRun }, ev => {
+      if (ev.type === 'collection') { setStatus('colStatus', `${ev.done} / ${ev.total}`); $('colLog').insertAdjacentHTML('beforeend', `<tr><td>${esc(ev.title)}</td><td><span class="tag t-${ev.status}">${ev.status}</span></td><td class="small">${esc(ev.result)}</td></tr>`); }
+      else if (ev.type === 'error') setStatus('colStatus', ev.message, 'err');
+      else if (ev.type === 'done') { setStatus('colStatus', ev.dryRun ? 'Dry run finished — nothing changed. Untick Dry run to create them.' : `Done. Run ${ev.runId} saved (see step 6).`, 'ok'); if (!ev.dryRun) refreshPlan(); }
+    });
+  } catch (e) { setStatus('colStatus', e.message, 'err'); }
+  $('colBtn').disabled = false; $('colStop').classList.add('hidden');
+}
+async function refreshPlan() { await runPlan(); }
+
+// ── 4. Create ──
+async function runCreate() {
+  const n = Math.max(1, Number($('batch').value) || 25);
+  const handles = plan.rows.filter(r => selected.has(r.handle) && r.status === 'ready').map(r => r.handle).slice(0, n);
+  if (!handles.length) return setStatus('createStatus', 'No Ready products ticked in step 2', 'err');
+  const dryRun = $('createDry').checked;
+  if (!dryRun && !confirm(`Create ${handles.length} product(s) as Draft in Shopify?`)) return;
+  $('createBtn').disabled = true; $('createStop').classList.remove('hidden'); $('createLog').innerHTML = ''; $('createBar').style.width = '0';
+  setStatus('createStatus', dryRun ? 'Dry run: checking products and photos…' : 'Creating…');
+  try {
+    await stream(`${API}/create`, { sessionId: session.sessionId, handles, dryRun, skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
+      if (ev.type === 'status') setStatus('createStatus', ev.message);
+      else if (ev.type === 'product') {
+        $('createBar').style.width = Math.round(ev.done / ev.total * 100) + '%';
+        setStatus('createStatus', `${ev.done} / ${ev.total} — ${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}`);
+        const thumbs = (ev.photos || []).map(p => `<div class="x"><img loading="lazy" src="${esc(thumb(p.src))}" title="${esc(p.alt)}"><span>${esc(p.alt || '')}</span></div>`).join('');
+        const pv = ev.preview ? `<details><summary>What would be created</summary><div class="small">${esc(ev.preview.productType || '')} · tags: ${ev.preview.tags.map(esc).join(', ')}</div>
+          <table>${ev.preview.variants.map(v => `<tr><td>${esc(v.sku)}</td><td>${esc(v.options)}</td><td>${money(v.price)}</td><td>qty ${v.quantity ?? '-'}</td><td>${esc(v.barcode)}</td><td class="small">${esc(v.metafields)}</td></tr>`).join('')}</table></details>` : '';
+        const excl = (ev.excluded || []).length ? `<div class="muted small">${ev.excluded.length} CFS photo(s) left out (${esc([...new Set(ev.excluded.map(x => x.reason.split(' — ')[0]))].join('; '))})</div>` : '';
+        $('createLog').insertAdjacentHTML('beforeend', `<tr><td><b>${esc(ev.title)}</b><div class="muted small">${esc(ev.handle)}</div>${ev.adminUrl ? `<a class="small" target="_blank" href="${esc(ev.adminUrl)}">Open in Shopify</a>` : ''}</td>
+          <td><span class="tag t-${ev.status}">${esc(ev.status.replace(/_/g, ' '))}</span></td>
+          <td class="small">${esc(ev.message)}${ev.photoSource ? `<div class="muted">${esc(ev.photoSource)}</div>` : ''}<div class="thumbs">${thumbs}</div>${excl}${pv}</td></tr>`);
+        if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } }
+      } else if (ev.type === 'error') setStatus('createStatus', ev.message, 'err');
+      else if (ev.type === 'done') {
+        setStatus('createStatus', ev.dryRun ? `Dry run finished — nothing changed. ${ev.counts.wouldCreate} would be created, ${ev.counts.skipped} skipped. Untick Dry run to create them.`
+          : `${ev.stopped ? 'Stopped. ' : ''}Created ${ev.counts.created}, skipped ${ev.counts.skipped}, failed ${ev.counts.failed}${ev.counts.photoProblems ? `, photo problems ${ev.counts.photoProblems} (retry in step 5)` : ''}. Run ${ev.runId} saved — CSV log in step 6.`, 'ok');
+        renderStats(); renderRows();
+      }
+    });
+  } catch (e) { setStatus('createStatus', e.message, 'err'); }
+  $('createBtn').disabled = false; $('createStop').classList.add('hidden');
+}
+
+// ── 5. Review ──
+async function loadReview() {
+  const id = session?.brand?.id || brandId;
+  if (!id) return setStatus('revStatus', 'Find the brand first', 'err');
+  setStatus('revStatus', 'Loading…');
+  try {
+    const r = await fetch(`${API}/review?brandId=${id}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}"></td>
+      <td><a target="_blank" href="${esc(p.adminUrl)}">${esc(p.title)}</a><div class="muted small">${esc(p.handle)} · ${esc(p.createdAt.slice(0, 10))}</div></td>
+      <td><span class="tag t-${p.status === 'ACTIVE' ? 'ok' : 'dry_run'}">${esc(p.status)}</span></td><td>${p.photos ?? ''}</td><td>${p.stock ?? ''}</td>
+      <td><input type="checkbox" ${p.checked ? 'checked' : ''} onchange="setChecked('${esc(p.id)}', this.checked, this)"></td></tr>`).join('') || '<tr><td class="muted">No imported products for this brand yet</td></tr>';
+    setStatus('revStatus', `${j.products.length} imported product(s) — ${j.products.filter(p => p.status === 'DRAFT').length} still Draft, ${j.products.filter(p => p.checked).length} ticked as checked`);
+  } catch (e) { setStatus('revStatus', e.message, 'err'); }
+}
+async function setChecked(id, on, el) {
+  try { await post(`${API}/review/checked`, { productId: id, checked: on }); el.closest('tr').querySelector('.revSel').dataset.checked = on; }
+  catch (e) { el.checked = !on; setStatus('revStatus', e.message, 'err'); }
+}
+const selectedReview = () => [...document.querySelectorAll('.revSel:checked')];
+async function runActivate() {
+  const sel = selectedReview(); if (!sel.length) return setStatus('revStatus', 'Select products first', 'err');
+  const dryRun = $('actDry').checked;
+  const unchecked = sel.filter(c => c.dataset.checked !== 'true').length;
+  if (!dryRun && !confirm(`Set ${sel.length} product(s) to Active — customers will see them.${unchecked ? `\n\n${unchecked} of them are NOT ticked as checked yet.` : ''}`)) return;
+  const lines = [];
+  try {
+    await stream(`${API}/activate`, { productIds: sel.map(c => c.value), dryRun }, ev => {
+      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.title || ev.productId} — ${ev.message}`); setStatus('revStatus', lines.slice(-8).join('\n')); }
+      else if (ev.type === 'error') setStatus('revStatus', ev.message, 'err');
+      else if (ev.type === 'done') { setStatus('revStatus', `${ev.dryRun ? 'Dry run — nothing changed. ' : `Done (run ${ev.runId || '-'}, undo in step 6). `}${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}\n` + lines.slice(-8).join('\n'), 'ok'); if (!ev.dryRun) loadReview(); }
+    });
+  } catch (e) { setStatus('revStatus', e.message, 'err'); }
+}
+async function retryPhotos() {
+  const sel = selectedReview(); if (!sel.length) return setStatus('revStatus', 'Select products first', 'err');
+  if (!confirm(`Re-run Image Sync for ${sel.length} product(s)?`)) return;
+  const lines = [];
+  try {
+    await stream(`${API}/retry-photos`, { sessionId: session?.sessionId, productIds: sel.map(c => c.value), skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
+      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.handle || ev.productId} — ${ev.message}`); setStatus('revStatus', lines.join('\n')); }
+      else if (ev.type === 'error') setStatus('revStatus', ev.message, 'err');
+      else if (ev.type === 'done') { setStatus('revStatus', 'Photos retried:\n' + lines.join('\n'), 'ok'); loadReview(); }
+    });
+  } catch (e) { setStatus('revStatus', e.message, 'err'); }
+}
+async function loadCreatedCollections() {
+  const id = session?.brand?.id || brandId;
+  setStatus('pubStatus', 'Loading…');
+  try {
+    const r = await fetch(`${API}/created-collections?brandId=${id || ''}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    $('pubRows').innerHTML = j.collections.map(c => `<tr><td><input type="checkbox" class="pubSel" value="${esc(c.id)}"></td><td><a target="_blank" href="${esc(c.adminUrl)}">${esc(c.title)}</a></td><td class="small">${esc(c.kind)}${c.smart ? ' (smart)' : ''}</td></tr>`).join('') || '<tr><td class="muted">None yet</td></tr>';
+    setStatus('pubStatus', `${j.collections.length} collection(s) created by imports`);
+  } catch (e) { setStatus('pubStatus', e.message, 'err'); }
+}
+async function runPublish() {
+  const ids = [...document.querySelectorAll('.pubSel:checked')].map(c => c.value);
+  if (!ids.length) return setStatus('pubStatus', 'Select collections first', 'err');
+  const dryRun = $('pubDry').checked;
+  if (!dryRun && !confirm(`Publish ${ids.length} collection(s) on the website and other channels?`)) return;
+  const lines = [];
+  try {
+    await stream(`${API}/publish-collections`, { collectionIds: ids, dryRun }, ev => {
+      if (ev.type === 'collection') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); setStatus('pubStatus', lines.join('\n')); }
+      else if (ev.type === 'error') setStatus('pubStatus', ev.message, 'err');
+      else if (ev.type === 'done') setStatus('pubStatus', `${ev.dryRun ? 'Dry run — nothing changed.' : `Done (run ${ev.runId || '-'}, undo in step 6).`}\n` + lines.join('\n'), 'ok');
+    });
+  } catch (e) { setStatus('pubStatus', e.message, 'err'); }
+}
+
+// ── 6. Runs ──
+const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published' };
+async function loadRuns() {
+  try {
+    const j = await (await fetch(`${API}/runs`)).json();
+    $('runRows').innerHTML = j.runs.map(r => `<tr><td>${esc(r.createdAt.replace('T', ' ').slice(0, 16))}</td><td>${esc(KIND[r.kind] || r.kind)}</td><td>${esc(r.vendor)}</td>
+      <td>${r.entries} item(s)${r.undone ? `, ${r.undone} undone` : ''}${r.stopped ? ' (stopped)' : ''}</td>
+      <td><a href="${API}/runs/${r.id}/csv">CSV log</a> · <a href="${API}/runs/${r.id}/download">Download</a></td>
+      <td><button class="btn secondary small" onclick="undoRun('${r.id}', true)">Preview undo</button> <button class="btn danger small" onclick="undoRun('${r.id}', false)">Undo</button></td></tr>`).join('') || '<tr><td class="muted">No runs saved on the server (upload a run file to undo an older run)</td></tr>';
+  } catch (e) { setStatus('runStatus', e.message, 'err'); }
+}
+async function uploadRun() {
+  const f = $('runFile').files[0]; if (!f) return setStatus('runStatus', 'Choose the run file first', 'err');
+  try { const j = await post(`${API}/runs/upload`, JSON.parse(await f.text())); setStatus('runStatus', `Run ${j.id} loaded`, 'ok'); loadRuns(); }
+  catch (e) { setStatus('runStatus', e.message, 'err'); }
+}
+async function undoRun(id, dryRun) {
+  if (!dryRun && !confirm('Undo this run? Products / collections it created are deleted (with their photos); status changes are put back.')) return;
+  const lines = [];
+  try {
+    await stream(`${API}/undo`, { runId: id, dryRun }, ev => {
+      if (ev.type === 'item') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); setStatus('runStatus', lines.slice(-15).join('\n')); }
+      else if (ev.type === 'error') setStatus('runStatus', ev.message, 'err');
+      else if (ev.type === 'done') { setStatus('runStatus', (ev.nothing ? 'Nothing left to undo.' : ev.dryRun ? 'Preview — nothing changed:' : 'Undone:') + '\n' + lines.join('\n'), 'ok'); if (!ev.dryRun) loadRuns(); }
+    });
+  } catch (e) { setStatus('runStatus', e.message, 'err'); }
+}
+loadRuns();
+</script>
+</body>
+</html>

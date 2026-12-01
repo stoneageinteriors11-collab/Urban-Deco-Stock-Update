@@ -18,6 +18,7 @@ if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir);
 const stockSyncRoutes  = require('./routes/stocksync'); 
 const imageSyncRoutes  = require('./routes/imagesync');   // Step 7 — Image Sync (manual)
 const brandRoutes      = require('./routes/brandsync');   // Other Brands — stock update
+const brandImportRoutes = require('./routes/brandimport'); // Import new brand (CFS export → draft products)
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(cors());
@@ -27,6 +28,8 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Load any previously saved OAuth token into memory on startup
 loadToken();
+// Brands added through "Import new brand" are saved in Shopify (shop metafield) — add them to the brand list
+require('./utils/brandStore').loadAtStartup();
 
 // ── Routes ────────────────────────────────────────────────────────────────────
 app.use('/auth', authRoutes);
@@ -35,6 +38,7 @@ app.use('/api/shopify', shopifyRoutes);
 app.use('/api/stock', stockSyncRoutes);
 app.use('/api/images', imageSyncRoutes);
 app.use('/api/brands', brandRoutes);
+app.use('/api/brand-import', brandImportRoutes);
 app.use('/api/default-colours', require('./routes/defaultcolours'));
 app.use('/api/store-health', require('./routes/storehealth'));
 

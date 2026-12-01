@@ -1,0 +1,329 @@
+// Import new brand route — fake CFS + fake Shopify, end to end (nothing real is called)
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const axios = require('axios');
+process.env.SHOPIFY_STORE = 'mock.myshopify.com'; process.env.SHOPIFY_ACCESS_TOKEN = 'x';
+delete process.env.SHOPIFY_API_VERSION;
+
+const G = require('../utils/shopifyGql');
+G.sleep = async () => {};                                   // no real waiting on THROTTLED
+const B = require('../utils/brandImport');
+const brands = require('../utils/brands');
+
+// ── fake CFS ──
+const CSV = fs.readFileSync(path.join(__dirname, 'fixtures/brand-import-kelston.csv'));
+const LINK = 'https://www.choicefurnituresuperstore.co.uk/exports/shopify_export-kelston-house-249-1764500000.csv';
+let pageHtml = `<title>Shopify Export — Kelston House (ID: 249)</title><a href="${LINK}">Download CSV</a>`;
+const stockFeed = [
+  { productId: 642060, productName: 'Solana Bed', stockStatus: 'IN STOCK', onHand: 0, deliveryTime: '5-7 days', dueDate: '',
+    variants: [{ variantId: 17484152, stockStatus: 'IN STOCK', onHand: 4 }, { variantId: 17484153, stockStatus: 'OUT OF STOCK', onHand: 0, dueDate: '2027-01-10' }, { variantId: 17484154, stockStatus: 'IN STOCK', onHand: 0 }] },
+  { productId: 1282233, productName: 'Solana Chest', stockStatus: 'IN STOCK', onHand: 2, deliveryTime: '5-7 days', dueDate: '', variants: [] },
+];
+const gets = [];
+axios.get = async (url, opts = {}) => {
+  gets.push(url);
+  if (url === B.EXPORT_PAGE(249)) return { data: pageHtml };
+  if (url === LINK) return { data: opts.responseType === 'arraybuffer' ? CSV : CSV.toString() };
+  if (/productVariantStockJsonCFS\.php\?brandId=249/.test(url)) return { data: stockFeed };
+  throw new Error('unexpected GET ' + url);
+};
+
+// ── fake Shopify ──
+const shop = {
+  meta: null, products: [{ id: 'gid://shopify/Product/1', handle: 'old-thing', title: 'Old Thing', vendor: 'Urban Deco', status: 'ACTIVE', skus: ['UD-999'], record: null }],
+  collections: [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', ruleSet: { appliedDisjunctively: false, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Beds' }] }, record: null }],
+  variantDefs: [], next: 100, sets: [], published: [], deleted: [], statusChanges: [], throttleNextSet: 1, mfSets: [],
+};
+const ok = data => ({ data: { data } });
+const throttled = () => ({ data: { errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }],
+  extensions: { cost: { requestedQueryCost: 100, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 0, restoreRate: 100 } } } } });
+const recOf = x => (x.record ? { id: 'mf', value: JSON.stringify(x.record) } : null);
+const parseOr = q => [...q.matchAll(/(handle|sku):'((?:[^'\\]|\\.)*)'/g)].map(m => [m[1], m[2]]);
+axios.post = async (url, body) => {
+  const q = body.query, v = body.variables || {};
+  if (/shop \{ id metafield/.test(q)) return ok({ shop: { id: 'gid://shopify/Shop/1', metafield: shop.meta ? { value: shop.meta } : null } });
+  if (/metafieldsSet/.test(q)) {
+    for (const m of v.m) {
+      if (m.ownerId === 'gid://shopify/Shop/1') shop.meta = m.value;
+      else { const p = shop.products.find(x => x.id === m.ownerId); if (p) p.record = JSON.parse(m.value); }
+      shop.mfSets.push(m);
+    }
+    return ok({ metafieldsSet: { userErrors: [] } });
+  }
+  if (/productVendors/.test(q)) return ok({ productVendors: { pageInfo: { hasNextPage: false }, nodes: ['Urban Deco', 'Kelston'] } });
+  if (/metafieldDefinitionCreate/.test(q)) { shop.variantDefs.push(v.d); return ok({ metafieldDefinitionCreate: { createdDefinition: { id: 'd1' }, userErrors: [] } }); }
+  if (/metafieldDefinitions/.test(q)) {
+    const nodes = v.owner === 'PRODUCT'
+      ? [{ namespace: 'custom', key: 'color', type: { name: 'single_line_text_field' } }, { namespace: 'custom', key: 'finish', type: { name: 'single_line_text_field' } },
+        { namespace: 'custom', key: 'inoutstock', type: { name: 'single_line_text_field' } }]
+      : shop.variantDefs.map(d => ({ namespace: d.namespace, key: d.key, type: { name: d.type } }));
+    return ok({ metafieldDefinitions: { pageInfo: { hasNextPage: false }, nodes } });
+  }
+  if (/productSet\(/.test(q)) {
+    if (shop.throttleNextSet > 0) { shop.throttleNextSet--; return throttled(); }
+    const i = v.input, id = `gid://shopify/Product/${shop.next++}`;
+    shop.sets.push(i);
+    shop.products.push({ id, handle: i.handle, title: i.title, vendor: i.vendor, status: i.status, skus: i.variants.map(x => x.sku),
+      record: JSON.parse(i.metafields.find(m => m.namespace === 'ud_brand_import').value) });
+    return ok({ productSet: { product: { id, handle: i.handle, variants: { nodes: i.variants.map((x, k) => ({ id: `gid://shopify/ProductVariant/${shop.next * 10 + k}`, sku: x.sku })) } }, userErrors: [] } });
+  }
+  if (/productVariants\(first: 250/.test(q)) {
+    const want = new Set(parseOr(v.q).map(x => x[1]));
+    return ok({ productVariants: { nodes: shop.products.flatMap(p => p.skus.filter(s => want.has(s)).map(sku => ({ sku, product: { id: p.id, handle: p.handle, vendor: p.vendor } }))) } });
+  }
+  if (/products\(first: 250, query/.test(q)) {
+    const want = new Set(parseOr(v.q).map(x => x[1]));
+    return ok({ products: { nodes: shop.products.filter(p => want.has(p.handle)).map(p => ({ id: p.id, handle: p.handle })) } });
+  }
+  if (/shop \{ currencyCode \}/.test(q)) return ok({ shop: { currencyCode: 'GBP' }, locations: { nodes: [{ id: 'gid://shopify/Location/7', name: 'Shop' }] } });
+  if (/products\(first: 1, query/.test(q)) return ok({ products: { nodes: [{ resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }, { publication: { id: 'gid://shopify/Publication/2' } }] } }] } });
+  if (/collections\(first: 10, query/.test(q)) return ok({ collections: { nodes: [{ title: 'Sideboards', ruleSet: { rules: [{ column: 'TAG' }] }, resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }] } }] } });
+  if (/collections\(first: 250/.test(q)) return ok({ collections: { pageInfo: { hasNextPage: false }, nodes: shop.collections.map(c => ({ ...c, importRecord: recOf(c) })) } });
+  if (/collection\(id/.test(q)) return ok({ collection: { products: { nodes: [] } } });
+  if (/collectionCreate/.test(q)) {
+    const id = `gid://shopify/Collection/${shop.next++}`;
+    shop.collections.push({ id, title: v.input.title, handle: v.input.handle, ruleSet: v.input.ruleSet || null, record: JSON.parse(v.input.metafields[0].value), products: v.input.products || [] });
+    return ok({ collectionCreate: { collection: { id, title: v.input.title, handle: v.input.handle }, userErrors: [] } });
+  }
+  if (/collectionDelete/.test(q)) { shop.collections = shop.collections.filter(c => c.id !== v.input.id); shop.deleted.push(v.input.id); return ok({ collectionDelete: { deletedCollectionId: v.input.id, userErrors: [] } }); }
+  if (/publishablePublish/.test(q)) { shop.published.push(v.id); return ok({ publishablePublish: { userErrors: [] } }); }
+  if (/publishableUnpublish/.test(q)) { shop.published = shop.published.filter(x => x !== v.id); return ok({ publishableUnpublish: { userErrors: [] } }); }
+  if (/productDelete/.test(q)) { shop.products = shop.products.filter(p => p.id !== v.input.id); shop.deleted.push(v.input.id); return ok({ productDelete: { deletedProductId: v.input.id, userErrors: [] } }); }
+  if (/productUpdate/.test(q)) { const p = shop.products.find(x => x.id === v.product.id); p.status = v.product.status; shop.statusChanges.push(v.product); return ok({ productUpdate: { product: { id: p.id, status: p.status }, userErrors: [] } }); }
+  if (/product\(id/.test(q)) { const p = shop.products.find(x => x.id === v.id); return ok({ product: p ? { id: p.id, handle: p.handle, title: p.title, vendor: p.vendor, status: p.status, importRecord: recOf(p) } : null }); }
+  if (/products\(first: 100/.test(q)) {
+    const vendor = (v.q.match(/vendor:'([^']+)'/) || [])[1];
+    return ok({ products: { pageInfo: { hasNextPage: false }, nodes: shop.products.filter(p => p.vendor === vendor).map(p => ({ id: p.id, handle: p.handle, title: p.title, vendor: p.vendor,
+      status: p.status, createdAt: '2026-12-01T10:00:00Z', totalInventory: 4, mediaCount: { count: 3 }, variantsCount: { count: p.skus.length }, importRecord: recOf(p) })) } });
+  }
+  throw new Error('unexpected GraphQL ' + q.slice(0, 80));
+};
+
+// ── Image Sync stubbed (photo logic has its own tests) ──
+const imageSync = require('../routes/imagesync');
+imageSync._getFeed = async () => ({ byId: new Map([['642060', {}], ['1282233', {}]]) });
+let onApply = async () => {};
+const applied = [];
+imageSync.helpers.importPhotoPlan = async ({ draft }) => ({ plan: { ok: true, proposed: [{ src: 'https://cdn.example/a.jpg', alt: draft.options[0].values[0] }], groups: [] }, fromExport: [], feedSource: 'JSON feed' });
+imageSync.helpers.importPhotoApply = async ({ productId }) => { applied.push(productId); await onApply(productId); return { state: 'done', counts: { upload: 3 }, fromExport: [] }; };
+
+const route = require('../routes/brandimport');
+route._sleep = async () => {};
+const express = require('express');
+const app = express(); app.use(express.json());
+app.use('/api/brand-import', route);
+const server = app.listen(0);
+const P = p => `http://127.0.0.1:${server.address().port}/api/brand-import${p}`;
+const post = async (p, body) => { const r = await fetch(P(p), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+let lastRunId = null;
+const sse = async (p, body, onEvent = () => {}) => {
+  const res = await fetch(P(p), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = ''; const evs = [];
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    for (const x of parts) if (x.startsWith('data: ')) { const ev = JSON.parse(x.slice(6)); if (ev.type === 'run') lastRunId = ev.runId; evs.push(ev); await onEvent(ev); }
+  }
+  return { evs, last: evs[evs.length - 1] };
+};
+const runsBefore = new Set(fs.readdirSync(path.join(__dirname, '../uploads/brand-import/runs')));
+let n = 0;
+const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); };
+
+(async () => {
+  try {
+    let sessionId;
+    await t('find a brand by name and by CFS brand ID', async () => {
+      let r = await post('/find', { query: 'kelston house' });
+      assert.strictEqual(r.body.brandId, 249);
+      r = await post('/find', { query: '249' }); assert.strictEqual(r.body.brandId, 249);
+      r = await post('/find', { query: 'Nobody Brand' }); assert(r.body.notFound);
+    });
+    await t('export page without a link → plain error + link to the page + upload offered', async () => {
+      const keep = pageHtml; pageHtml = '<p>Your export is being prepared</p>';
+      const { last } = await sse('/load', { brandId: 249 });
+      pageHtml = keep;
+      assert.strictEqual(last.type, 'error');
+      assert(/did not show a download link/.test(last.message), last.message);
+      assert.strictEqual(last.exportPage, B.EXPORT_PAGE(249)); assert.strictEqual(last.canUpload, true);
+    });
+    await t('load: reads the link from the CFS page and downloads the file', async () => {
+      const { last } = await sse('/load', { brandId: 249 });
+      assert.strictEqual(last.type, 'done', JSON.stringify(last));
+      assert.strictEqual(last.products, 2); assert.strictEqual(last.variants, 4);
+      assert.strictEqual(last.brand.vendor, 'Kelston House'); assert.strictEqual(last.brand.code, 'KH');
+      assert.deepStrictEqual(last.similarVendors, ['Kelston']);
+      assert(gets.includes(LINK));
+      sessionId = last.sessionId;
+    });
+    await t('upload of the wrong brand\'s file is refused', async () => {
+      const fd = new FormData(); fd.append('brandId', '368');
+      fd.append('file', new Blob([CSV]), 'shopify_export-kelston-house-249-1764500000.csv');
+      const r = await fetch(P('/upload'), { method: 'POST', body: fd }); const j = await r.json();
+      assert.strictEqual(r.status, 400); assert(/CFS brand 249, not 368/.test(j.error), j.error);
+    });
+    await t('confirm brand → saved in the shop metafield and added to the brand list', async () => {
+      const r = await post('/brand', { sessionId, vendor: 'Kelston House', code: 'kh', rule: 'as-is' });
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      assert.deepStrictEqual(JSON.parse(shop.meta).map(b => [b.id, b.vendor, b.code, b.rule]), [[249, 'Kelston House', 'KH', 'as-is']]);
+      assert.strictEqual(brands.getBrand(249).vendor, 'Kelston House');
+    });
+    let plan;
+    await t('planner: both products ready, "Default" colour fixed, collections planned (read-only)', async () => {
+      const writesBefore = shop.sets.length + shop.mfSets.length;
+      const { last } = await sse('/plan', { sessionId });
+      assert.strictEqual(last.type, 'done', JSON.stringify(last));
+      plan = last;
+      assert.deepStrictEqual(plan.rows.map(r => r.status), ['ready', 'ready']);
+      const chest = plan.rows.find(r => /chest/.test(r.handle));
+      assert.deepStrictEqual(chest.colours, ['Lime White']);
+      assert(chest.warnings.some(w => /"Default" → "Lime White"/.test(w)));
+      assert.strictEqual(plan.collections.find(c => c.kind === 'range').title, 'Urban Deco Solana');
+      assert.strictEqual(plan.collections.find(c => c.title === 'Beds').status, 'exists');
+      assert.strictEqual(shop.sets.length + shop.mfSets.length, writesBefore, 'planner writes nothing');
+    });
+    await t('planner edit: staff colour wins, title change kept', async () => {
+      const chest = plan.rows.find(r => /chest/.test(r.handle));
+      const r = await post('/plan/edit', { sessionId, handle: chest.handle, colours: { Color: 'Antique White' }, title: 'Solana 5 Drawer Wide Chest' });
+      assert.deepStrictEqual(r.body.row.colours, ['Antique White']); assert.strictEqual(r.body.row.title, 'Solana 5 Drawer Wide Chest');
+      await post('/plan/edit', { sessionId, handle: chest.handle, colours: { Color: '' }, title: '' });   // back to the file's values
+    });
+    let colRun;
+    await t('collections: dry run changes nothing; live creates the range unpublished with a run record', async () => {
+      const key = plan.collections.find(c => c.kind === 'range').key;
+      let { last } = await sse('/collections', { sessionId, keys: [key], dryRun: true });
+      assert.strictEqual(last.type, 'done'); assert(/Would create manual collection/.test(last.log[0].result));
+      assert.strictEqual(shop.collections.length, 1);
+      ({ last } = await sse('/collections', { sessionId, keys: [key], dryRun: false }));
+      assert.strictEqual(last.type, 'done', JSON.stringify(last));
+      const made = shop.collections.find(c => c.title === 'Urban Deco Solana');
+      assert(made && made.ruleSet === null, 'manual collection');
+      assert.strictEqual(made.record.runId, last.runId);
+      assert(!shop.published.includes(made.id), 'not published');
+      colRun = last.runId;
+    });
+    await t('create dry run: preview only, nothing written', async () => {
+      const { last, evs } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: true });
+      assert.strictEqual(last.type, 'done', JSON.stringify(last)); assert.strictEqual(last.counts.wouldCreate, 2);
+      assert.strictEqual(shop.sets.length, 0); assert.strictEqual(shop.variantDefs.length, 0);
+      const bed = evs.find(e => e.type === 'product' && /bed/.test(e.handle));
+      assert.strictEqual(bed.preview.status, 'DRAFT');
+      assert.deepStrictEqual(bed.preview.variants.map(v => v.quantity), [4, 0, 5], 'stock as-is; IN STOCK with 0 on hand → 5');
+    });
+    await t('re-check right before create: product added to the store meanwhile is skipped, never made twice', async () => {
+      const bed = plan.rows.find(r => /bed/.test(r.handle));
+      shop.products.push({ id: 'gid://shopify/Product/2', handle: 'someone-else', title: 'x', vendor: 'Kelston House', status: 'DRAFT', skus: [bed.ownSkus[1]], record: null });
+      const { last, evs } = await sse('/create', { sessionId, handles: [bed.handle], dryRun: false });
+      assert.strictEqual(last.counts.skipped, 1, JSON.stringify(last));
+      assert(/Already in the store \(SKU UD-642060-17484153 on someone-else\)/.test(evs.find(e => e.type === 'product').message));
+      assert.strictEqual(shop.sets.length, 0);
+      shop.products = shop.products.filter(p => p.handle !== 'someone-else');
+    });
+    let prodRun;
+    await t('create live: DRAFT, compare-at metafield definition made, THROTTLED retried, channels set, photos added, in the range', async () => {
+      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      assert.strictEqual(last.type, 'done', JSON.stringify(last));
+      assert.strictEqual(last.counts.created, 2, JSON.stringify(last.counts));
+      assert.strictEqual(shop.throttleNextSet, 0, 'THROTTLED once, then retried');
+      assert.strictEqual(shop.variantDefs[0].key, 'cfs_compare_at_price'); assert.strictEqual(shop.variantDefs[0].type, 'money');
+      assert(shop.sets.every(i => i.status === 'DRAFT'));
+      const range = shop.collections.find(c => c.title === 'Urban Deco Solana');
+      assert(shop.sets.every(i => i.collections.includes(range.id)), 'added to the ticked range');
+      assert.strictEqual(applied.length, 2, 'photos for both');
+      const made = shop.products.filter(p => p.record?.runId === last.runId);
+      assert.strictEqual(made.length, 2);
+      assert(made.every(p => shop.published.includes(p.id)), 'on the sales channels (still Draft)');
+      const bedSet = shop.sets.find(i => /bed/.test(i.handle));
+      assert.deepStrictEqual(bedSet.variants.map(v => v.inventoryQuantities[0].quantity), [4, 0, 5]);
+      assert.strictEqual(bedSet.variants[0].compareAtPrice, undefined);
+      prodRun = last.runId;
+      // a second create of the same products is refused by the plan (status created)
+      const again = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      assert.strictEqual(again.last.counts.created, 0); assert.strictEqual(shop.sets.length, 2);
+    });
+    await t('review list + "checked" tick saved on the product', async () => {
+      const r = await (await fetch(P('/review?brandId=249'))).json();
+      assert.strictEqual(r.products.length, 2, 'only imported products, not Old Thing');
+      const id = r.products[0].id;
+      const c = await post('/review/checked', { productId: id, checked: true });
+      assert.strictEqual(c.body.checked, true);
+      assert.strictEqual(shop.products.find(p => p.id === id).record.checked, true);
+    });
+    let actRun;
+    await t('Set selected to Active: only imported drafts; existing products left alone', async () => {
+      const ids = shop.products.filter(p => p.record).map(p => p.id);
+      let { last } = await sse('/activate', { productIds: [...ids, 'gid://shopify/Product/1'], dryRun: true });
+      assert.strictEqual(last.counts.would, 2); assert.strictEqual(shop.statusChanges.length, 0);
+      ({ last } = await sse('/activate', { productIds: [...ids, 'gid://shopify/Product/1'], dryRun: false }));
+      assert.strictEqual(last.counts.activated, 2); assert.strictEqual(last.counts.skipped, 1);
+      assert.strictEqual(last.counts.notChecked, 1, 'one was not ticked as checked (warned, still done)');
+      assert(shop.products.filter(p => p.record).every(p => p.status === 'ACTIVE'));
+      assert.strictEqual(shop.products.find(p => p.id === 'gid://shopify/Product/1').status, 'ACTIVE');
+      actRun = last.runId;
+    });
+    await t('undo activate → back to Draft', async () => {
+      const { last } = await sse('/undo', { runId: actRun, dryRun: false });
+      assert.strictEqual(last.type, 'done');
+      assert(shop.products.filter(p => p.record).every(p => p.status === 'DRAFT'));
+    });
+    await t('publish created collections (dry run, live) and undo unpublishes', async () => {
+      const cols = await (await fetch(P('/created-collections?brandId=249'))).json();
+      assert.deepStrictEqual(cols.collections.map(c => c.title), ['Urban Deco Solana']);
+      const id = cols.collections[0].id;
+      let { last } = await sse('/publish-collections', { collectionIds: [id], dryRun: true });
+      assert(!shop.published.includes(id));
+      ({ last } = await sse('/publish-collections', { collectionIds: [id, 'gid://shopify/Collection/1'], dryRun: false }));
+      assert(shop.published.includes(id)); assert(!shop.published.includes('gid://shopify/Collection/1'), 'existing collection left alone');
+      await sse('/undo', { runId: last.runId, dryRun: false });
+      assert(!shop.published.includes(id));
+    });
+    await t('runs listed, CSV log + download work', async () => {
+      const r = await (await fetch(P('/runs'))).json();
+      assert(r.runs.some(x => x.id === prodRun && x.kind === 'products' && x.entries === 2));
+      const csv = await (await fetch(P(`/runs/${prodRun}/csv`))).text();
+      assert(/solana-lime-white-french-style-bed-sizes-available/.test(csv) && /created/.test(csv));
+      const dl = await (await fetch(P(`/runs/${prodRun}/download`))).json();
+      assert.strictEqual(dl.type, 'ud-brand-import-run');
+    });
+    await t('undo products: preview first, then deletes only what that run made', async () => {
+      let { evs } = await sse('/undo', { runId: prodRun, dryRun: true });
+      assert(evs.filter(e => e.type === 'item').every(e => e.status === 'dry_run'));
+      assert.strictEqual(shop.deleted.length, 0);
+      await sse('/undo', { runId: prodRun, dryRun: false });
+      assert.strictEqual(shop.products.filter(p => p.record).length, 0);
+      assert(shop.products.some(p => p.id === 'gid://shopify/Product/1'), 'existing product untouched');
+      ({ evs } = await sse('/undo', { runId: prodRun, dryRun: false }));
+      assert(evs.find(e => e.type === 'done').nothing, 'second undo has nothing to do');
+      await sse('/undo', { runId: colRun, dryRun: false });
+      assert(!shop.collections.some(c => c.title === 'Urban Deco Solana'));
+      assert(shop.collections.some(c => c.title === 'Beds'), 'existing collection untouched');
+    });
+    await t('Stop: the product being made is finished, the rest are not started', async () => {
+      await sse('/plan', { sessionId });   // products were undone → ready again
+      let stopped = false;
+      lastRunId = null;
+      onApply = async () => {
+        if (stopped) return;
+        stopped = true;
+        for (let i = 0; i < 200 && !lastRunId; i++) await new Promise(r => setTimeout(r, 5));   // client reads the run id
+        await post('/stop', { runId: lastRunId });
+      };
+      const before = shop.sets.length;
+      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      onApply = async () => {};
+      assert.strictEqual(last.stopped, true, JSON.stringify(last));
+      assert.strictEqual(last.counts.created, 1); assert.strictEqual(shop.sets.length - before, 1);
+      await sse('/undo', { runId: last.runId, dryRun: false });
+    });
+    console.log(`\nbrandImportRoute: ${n} passed`);
+  } catch (e) {
+    console.error(e); process.exitCode = 1;
+  } finally {
+    server.close();
+    const dir = path.join(__dirname, '../uploads/brand-import/runs');
+    for (const f of fs.readdirSync(dir)) if (!runsBefore.has(f)) fs.unlinkSync(path.join(dir, f));
+    setTimeout(() => process.exit(), 50);
+  }
+})();

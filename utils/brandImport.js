@@ -1,0 +1,568 @@
+/**
+ * Brand import — pure logic (no network). Tested in test/brandImport.test.js.
+ *
+ * CFS builds a Shopify-format product CSV per brand:
+ *   shopifyPrdCsvExportByBrand.php?brand=<id>  → a page with a link /exports/shopify_export-<brand>-<id>-<ts>.csv
+ * Rows are grouped by Handle: the first row has the product fields, later rows add variants / images.
+ *
+ * Owner decisions (Step 1, 30 Nov – 1 Dec 2026):
+ *   - products are always DRAFT (CSV Status / Published ignored)
+ *   - price exactly as CFS gives it; compare-at NOT in Shopify's compare-at box (no "on sale"),
+ *     kept in the variant metafield custom.cfs_compare_at_price
+ *   - barcodes imported when they are valid GTINs (EAN-13 etc.); bad ones skipped and listed
+ *   - Type → Shopify category from utils/categoryMap.js (same as existing products)
+ *   - "Default" colours fixed with utils/defaultColour.js (same-sku, cfs-name, title)
+ *   - products with repeated option combinations are skipped (manual set-up)
+ *   - duplicate = handle exists OR one of the product's OWN SKUs exists (sibling SKUs repeat on purpose)
+ *   - tags = file tags + main CFS category names (departments and seasonal names left out)
+ *   - seasonal / sale category names are never used
+ */
+const { findDefaults, isDefault } = require('./defaultColour');
+const { categoryFor } = require('./categoryMap');
+const { colourWords } = require('./colourMatch');
+
+// ── Export page ──────────────────────────────────────────────────────────────
+const EXPORT_PAGE = id => `https://www.choicefurnituresuperstore.co.uk/shopifyPrdCsvExportByBrand.php?brand=${encodeURIComponent(id)}`;
+const CFS_BASE = 'https://www.choicefurnituresuperstore.co.uk';
+
+/** The CSV link on the export page (absolute) or null */
+function exportLinkFrom(html) {
+  const m = String(html || '').match(/(?:https?:\/\/[^"'<>\s]*)?\/exports\/shopify_export-[^"'<>\s]+?\.csv/i);
+  if (!m) return null;
+  return /^https?:/i.test(m[0]) ? m[0] : CFS_BASE + m[0];
+}
+/** "Shopify Export — Kelston House (ID: 249)" → { name, id } */
+function brandFromPage(html) {
+  const t = String(html || '').match(/Shopify Export\s*[—–-]\s*([^<(]+?)\s*\(ID:\s*(\d+)\)/i);
+  return t ? { name: decodeEntities(t[1].trim()), id: Number(t[2]) } : null;
+}
+/** shopify_export-kelston-house-249-1796043045.csv → { brandSlug, id, date } */
+function fileInfo(name) {
+  const m = String(name || '').match(/shopify_export-(.+)-(\d+)-(\d{9,})\.csv/i);
+  if (!m) return null;
+  return { brandSlug: m[1], id: Number(m[2]), date: new Date(Number(m[3]) * 1000).toISOString().slice(0, 10) };
+}
+
+// ── Brand name matching ──────────────────────────────────────────────────────
+const normBrand = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+/** brands: [{id, vendor}] → { exact: brand|null, close: [brand] } */
+function matchBrand(input, brands) {
+  const q = normBrand(input);
+  if (!q) return { exact: null, close: [] };
+  const exact = brands.find(b => normBrand(b.vendor) === q) || null;
+  const close = exact ? [] : brands.filter(b => { const n = normBrand(b.vendor); return n.includes(q) || q.includes(n); });
+  return { exact, close };
+}
+/** Vendors in the store that look like this one but aren't spelt the same */
+function similarVendors(vendor, storeVendors) {
+  const v = normBrand(vendor).replace(/\s/g, '');
+  return storeVendors.filter(s => {
+    const w = normBrand(s).replace(/\s/g, '');
+    // same name spelt differently, or one contains the other ("Kelston" / "Kelston House")
+    return s !== vendor && (w === v || (Math.min(v.length, w.length) > 4 && (w.includes(v) || v.includes(w))));
+  });
+}
+/** Two-letter code for the "Urban Deco XX {Category}" collections */
+const KNOWN_CODES = { 'modum': 'MO', 'alf italia': 'AI', 'giner y colomer': 'GC', 'eleonora': 'EL', 'kelston house': 'KH',
+  'nordal': 'NO', 'willis and gambier': 'WG', 'mindy brownes': 'MB', 'house nordic': 'HN', 'actona': 'AC', 'j line': 'JL',
+  'richmond interiors': 'RI', 'livingfurn': 'LF' };
+function brandCode(vendor) {
+  const n = normBrand(vendor);
+  if (KNOWN_CODES[n]) return KNOWN_CODES[n];
+  const w = n.split(' ').filter(x => x && x !== 'and' && x !== 'y');
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || 'XX').slice(0, 2)).toUpperCase();
+}
+
+// ── CSV → products ───────────────────────────────────────────────────────────
+const REQUIRED_COLUMNS = ['Handle', 'Title', 'Vendor', 'Option1 Name', 'Option1 Value', 'Variant SKU', 'Variant Price', 'Image Src'];
+
+function decodeEntities(s) {
+  return String(s ?? '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(Number(n)));
+}
+const t = v => String(v ?? '').trim();
+
+/** Check columns / brand / products of a parsed file. Returns problems[] (empty = OK). */
+function checkFile(rows, { vendor } = {}) {
+  const problems = [];
+  const cols = rows.length ? Object.keys(rows[0]) : [];
+  const missing = REQUIRED_COLUMNS.filter(c => !cols.includes(c));
+  if (missing.length) problems.push(`The file is missing these columns: ${missing.join(', ')}. Is it the CFS Shopify export?`);
+  const products = new Set(rows.map(r => t(r.Handle)).filter(Boolean));
+  if (!products.size) problems.push('The file has no products.');
+  if (vendor && !missing.includes('Vendor')) {
+    const vendors = [...new Set(rows.map(r => t(r.Vendor)).filter(Boolean))];
+    const other = vendors.filter(v => normBrand(v) !== normBrand(vendor));
+    if (vendors.length && other.length === vendors.length) problems.push(`This file is for ${other.join(', ')}, not ${vendor}. Please use the file for the brand you are importing.`);
+  }
+  return problems;
+}
+
+const MF_COL_RE = /\(product\.metafields\.([^.]+)\.([^)]+)\)\s*$/;
+const GOOGLE_COLS = {
+  'Google Shopping / Google Product Category': ['mm-google-shopping', 'google_product_category'],
+  'Google Shopping / Gender': ['mm-google-shopping', 'gender'],
+  'Google Shopping / Age Group': ['mm-google-shopping', 'age_group'],
+  'Google Shopping / MPN': ['global', 'MPN'],
+  'Google Shopping / Condition': ['mm-google-shopping', 'condition'],
+  'Google Shopping / Custom Product': ['mm-google-shopping', 'custom_product'],
+  'Google Shopping / Custom Label 0': ['mm-google-shopping', 'custom_label_0'],
+  'Google Shopping / Custom Label 1': ['mm-google-shopping', 'custom_label_1'],
+  'Google Shopping / Custom Label 2': ['mm-google-shopping', 'custom_label_2'],
+  'Google Shopping / Custom Label 3': ['mm-google-shopping', 'custom_label_3'],
+  'Google Shopping / Custom Label 4': ['mm-google-shopping', 'custom_label_4'],
+};
+const splitList = (s, sep) => t(s).split(sep).map(x => t(x)).filter(Boolean);
+
+/** Rows (objects keyed by column) → products in file order */
+function groupProducts(rows) {
+  const byHandle = new Map();
+  for (const r of rows) {
+    const handle = t(r.Handle);
+    if (!handle) continue;
+    let p = byHandle.get(handle);
+    if (!p) {
+      p = {
+        handle, title: decodeEntities(t(r.Title)), body: r['Body (HTML)'] ?? '', vendor: t(r.Vendor), type: t(r.Type),
+        fileCategory: t(r['Product Category']), tags: splitList(r.Tags, ','),
+        seoTitle: decodeEntities(t(r['SEO Title'])), seoDescription: decodeEntities(t(r['SEO Description'])),
+        optionNames: [t(r['Option1 Name']), t(r['Option2 Name']), t(r['Option3 Name'])].filter(Boolean),
+        range: t(r['Mapped Range Name']), categories: splitList(r['Mapped Categories'], '|'),
+        metafields: {}, variants: [], images: [],
+      };
+      for (const [col, val] of Object.entries(r)) {
+        const v = t(val);
+        if (!v) continue;
+        const m = col.match(MF_COL_RE);
+        if (m) p.metafields[`${m[1]}.${m[2]}`] = String(val).replace(/\r\n/g, '\n').trim();
+        else if (GOOGLE_COLS[col]) p.metafields[GOOGLE_COLS[col].join('.')] = v;
+      }
+      byHandle.set(handle, p);
+    }
+    const sku = t(r['Variant SKU']);
+    const values = [t(r['Option1 Value']), t(r['Option2 Value']), t(r['Option3 Value'])].slice(0, Math.max(1, p.optionNames.length));
+    if (sku || t(r['Variant Price'])) {
+      p.variants.push({
+        sku, values, price: t(r['Variant Price']), compareAt: t(r['Variant Compare At Price']),
+        barcode: t(r['Variant Barcode']), policy: t(r['Variant Inventory Policy']).toLowerCase() === 'continue' ? 'CONTINUE' : 'DENY',
+        taxable: t(r['Variant Taxable']).toLowerCase() !== 'false', requiresShipping: t(r['Variant Requires Shipping']).toLowerCase() !== 'false',
+        tracked: t(r['Variant Inventory Tracker']) !== '' || true, variantImage: t(r['Variant Image']),
+      });
+    }
+    const src = t(r['Image Src']);
+    if (src) p.images.push({ src, position: Number(r['Image Position']) || p.images.length + 1, alt: t(r['Image Alt Text']) });
+  }
+  const out = [...byHandle.values()];
+  for (const p of out) p.images.sort((a, b) => a.position - b.position);
+  return out;
+}
+
+// ── Categories, tags, collections ────────────────────────────────────────────
+const SEASONAL_RE = /\b(sale|sales|black friday|cyber monday|christmas|xmas|clearance|boxing day|easter|half price|deal|deals|offer|offers)\b/i;
+const DEPARTMENT_RE = /^(living room|dining room|bedroom|home office|hallway|kitchen|bathroom) furniture$/i;
+const isSeasonal = n => SEASONAL_RE.test(n);
+const isDepartment = n => DEPARTMENT_RE.test(String(n).trim());
+
+/** main = first two names (seasonal removed); real = main minus departments; other = the rest */
+function categoryGroups(p) {
+  const clean = p.categories.filter(n => !isSeasonal(n));
+  const main = clean.slice(0, 2);
+  return { main, real: main.filter(n => !isDepartment(n)), other: clean.slice(2) };
+}
+/** All usable category names in order (for the blank-Type fallback) */
+const categoryOrder = p => p.categories.filter(n => !isSeasonal(n) && !isDepartment(n));
+
+function tagsFor(p) {
+  const out = [], seen = new Set();
+  for (const x of [...p.tags, ...categoryGroups(p).real]) {
+    const k = x.toLowerCase();
+    if (!x || seen.has(k) || isSeasonal(x)) continue;
+    seen.add(k); out.push(x);
+  }
+  return out;
+}
+
+const normTitle = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const singular = s => s.replace(/\b(\w+?)(ies)\b/g, '$1y').replace(/\b(\w+?)(es|s)\b/g, (m, a, b) => (b === 'es' && /(ch|sh|x|ss)$/.test(a) ? a : a + (b === 'es' ? 'e' : '')));
+
+/** Ranges: "Nordal Side Table" is really a brand + category group, "Modum Krystal" is a real range */
+const CATEGORY_WORDS = /\b(beds|chests?|tables?|chairs?|units?|cabinets?|sideboards?|stools?|benches|lamps?|mirrors?|rugs|lightings?|lighting|desks?|wardrobes|bookcases?|headboards|trunks|armchairs?|sofas?|accessories|assorted|seating|clocks|mugs|photo frames?|consoles?|furniture|hooks|shelves|racks|vases|candles?|cushions|throws|baskets|planters|ornaments)\b/i;
+function rangeShortName(range, vendor) {
+  const r = t(range), prefixes = [vendor, vendor.replace(/\s+y\s+/i, ' Y '), vendor.replace(/\s/g, '')];
+  for (const pf of prefixes) if (pf && r.toLowerCase().startsWith(pf.toLowerCase() + ' ')) return r.slice(pf.length + 1).trim();
+  return r;
+}
+const isBrandCategoryRange = short => CATEGORY_WORDS.test(short) && !/\b(bedroom|dining|living)$/i.test(short);
+
+/**
+ * Collections this batch needs.
+ *   store: [{ id, title, handle, smart, tags: [tag rules], vendors: [vendor rules] }]
+ *   rangeOwners: Map normTitle(store collection title) → Set of vendors of its products (for clashes)
+ * Returns [{ key, kind: 'category'|'range'|'brand-category', group: 'main'|'other'|'range',
+ *            title, status: 'exists'|'near'|'new', existing?, near?, smart, rule?, ticked, products: [handles] }]
+ */
+function planCollections(products, { vendor, code, store = [], rangeOwners = new Map() }) {
+  const byTitle = new Map(store.map(c => [normTitle(c.title), c]));
+  const byTag = new Map();
+  for (const c of store) if (c.smart && c.tags?.length === 1 && !(c.vendors || []).length) byTag.set(normTitle(c.tags[0]), c);
+  const near = title => {
+    const s = singular(normTitle(title));
+    return store.find(c => singular(normTitle(c.title)) === s && normTitle(c.title) !== normTitle(title)) || null;
+  };
+  const out = new Map();
+  const add = (key, make, handle) => {
+    if (!out.has(key)) out.set(key, { ...make(), products: [] });
+    if (!out.get(key).products.includes(handle)) out.get(key).products.push(handle);
+  };
+  const lookup = title => {
+    const ex = byTitle.get(normTitle(title)) || byTag.get(normTitle(title));
+    if (ex) return { status: 'exists', existing: { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart } };
+    const n = near(title);
+    if (n) return { status: 'near', near: { id: n.id, title: n.title, handle: n.handle, smart: !!n.smart } };
+    return { status: 'new' };
+  };
+
+  for (const p of products) {
+    const g = categoryGroups(p);
+    for (const name of g.real) {
+      add(`cat:${normTitle(name)}`, () => {
+        const l = lookup(name);
+        // existing manual collection → add the product (ticked); existing smart → joins by tag; new → offered unticked
+        return { key: `cat:${normTitle(name)}`, kind: 'category', group: 'main', title: name, ...l, smart: l.status === 'new' ? true : !!(l.existing || l.near).smart,
+          rule: { tags: [name] }, ticked: l.status === 'exists' && !l.existing.smart };
+      }, p.handle);
+    }
+    for (const name of g.other) {
+      add(`cat:${normTitle(name)}`, () => {
+        const l = lookup(name);
+        return { key: `cat:${normTitle(name)}`, kind: 'category', group: 'other', title: name, ...l, smart: l.status === 'new' ? true : !!(l.existing || l.near).smart,
+          rule: { tags: [name] }, ticked: false };
+      }, p.handle);
+    }
+    if (p.range) {
+      const short = rangeShortName(p.range, vendor);
+      if (isBrandCategoryRange(short)) {
+        // brand + category: "Urban Deco NO Side Tables" = tag (the product's main category) + vendor
+        // the product's main category that matches the range name ("Nordal Side Table" → "Side Tables"),
+        // else the broadest main category
+        const want = singular(normTitle(short));
+        const cat = g.real.find(c => singular(normTitle(c)) === want) || g.real.find(c => want.includes(singular(normTitle(c))))
+          || g.real.find(c => singular(normTitle(c)).includes(want)) || g.real[0] || short;
+        const title = `Urban Deco ${code} ${cat}`;
+        add(`bc:${normTitle(title)}`, () => {
+          const ex = byTitle.get(normTitle(title));
+          return { key: `bc:${normTitle(title)}`, kind: 'brand-category', group: 'range', title, cfsRange: p.range,
+            status: ex ? 'exists' : 'new', existing: ex ? { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart } : undefined,
+            smart: true, rule: { tags: [cat], vendor }, ticked: !ex };
+        }, p.handle);
+      } else {
+        let title = `Urban Deco ${short}`;
+        const ex = byTitle.get(normTitle(title));
+        const owners = rangeOwners.get(normTitle(title));
+        // name taken by another brand's range → add the brand ("Urban Deco Toulon Eleonora")
+        const clash = ex && owners && owners.size && ![...owners].some(v => normBrand(v) === normBrand(vendor));
+        if (clash) title = `Urban Deco ${short} ${vendor}`;
+        const ex2 = byTitle.get(normTitle(title));
+        add(`rg:${normTitle(title)}`, () => ({ key: `rg:${normTitle(title)}`, kind: 'range', group: 'range', title, cfsRange: p.range,
+          clashWith: clash ? ex.title : null,
+          status: ex2 ? 'exists' : 'new', existing: ex2 ? { id: ex2.id, title: ex2.title, handle: ex2.handle, smart: !!ex2.smart } : undefined,
+          smart: false, ticked: true }), p.handle);
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+/** Handle for a new collection, e.g. "Urban Deco NO Side Tables" → "urban-deco-no-side-tables" */
+const handleize = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+// ── Metafields ───────────────────────────────────────────────────────────────
+/** Value from the CSV → the definition's type. Returns { value } or { skip: reason } */
+function convertMetafield(raw, type) {
+  const v = String(raw ?? '').trim();
+  if (!v) return { skip: 'empty' };
+  switch (type) {
+    case 'single_line_text_field': return { value: v.replace(/\s*\n\s*/g, ' ') };
+    case 'multi_line_text_field': return { value: v };
+    case 'number_integer': { const n = Number(v); return Number.isInteger(n) ? { value: String(n) } : { skip: `"${v}" is not a whole number` }; }
+    case 'number_decimal': { const n = Number(v); return Number.isFinite(n) ? { value: String(n) } : { skip: `"${v}" is not a number` }; }
+    case 'boolean': { const l = v.toLowerCase(); if (['true', 'yes', '1'].includes(l)) return { value: 'true' }; if (['false', 'no', '0'].includes(l)) return { value: 'false' }; return { skip: `"${v}" is not yes/no` }; }
+    case 'url': return /^https?:\/\/\S+$/i.test(v) ? { value: v } : { skip: `"${v}" is not a web address` };
+    case 'date': return /^\d{4}-\d{2}-\d{2}$/.test(v) ? { value: v } : { skip: `"${v}" is not a date` };
+    case 'json': try { JSON.parse(v); return { value: v }; } catch (_) { return { skip: 'not valid JSON' }; }
+    case 'list.single_line_text_field': return { value: JSON.stringify(v.split(',').map(x => x.trim()).filter(Boolean)) };
+    default: return { skip: `type ${type} can't be imported from the file` };
+  }
+}
+/**
+ * Product metafields to write.
+ *   defs: Map "ns.key" → type  (the store's product metafield definitions)
+ * Keys without a definition are written only when they are ones existing products use without one
+ * (global.MPN, mm-google-shopping.*) — as single-line text, the same as those products.
+ */
+const NO_DEF_OK = /^(global\.MPN|mm-google-shopping\.[a-z_0-9]+)$/;
+function productMetafields(p, defs) {
+  const out = [], skipped = [];
+  for (const [nk, raw] of Object.entries(p.metafields)) {
+    const [namespace, ...rest] = nk.split('.');
+    const key = rest.join('.');
+    let type = defs.get(nk);
+    if (!type) {
+      if (NO_DEF_OK.test(nk)) type = 'single_line_text_field';
+      else { skipped.push({ key: nk, reason: 'no definition in the store' }); continue; }
+    }
+    let val = raw;
+    if (nk === 'mm-google-shopping.condition') val = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();   // "new" → "New"
+    if (nk === 'mm-google-shopping.custom_product') val = String(raw).toLowerCase();
+    const c = convertMetafield(val, type);
+    if (c.skip) { if (c.skip !== 'empty') skipped.push({ key: nk, reason: c.skip }); continue; }
+    out.push({ namespace, key, type, value: c.value });
+  }
+  return { metafields: out, skipped };
+}
+
+// ── Barcodes ─────────────────────────────────────────────────────────────────
+/** GTIN-8/12/13/14 with a correct check digit → 'EAN' (13) / 'UPC' (12) / 'GTIN'; else null + reason */
+function checkBarcode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { ok: false, empty: true };
+  if (/e\+/i.test(s)) return { ok: false, reason: `"${s}" was turned into a number by Excel (E+)` };
+  if (!/^\d{8}$|^\d{12,14}$/.test(s)) return { ok: false, reason: `"${s}" is not 8, 12, 13 or 14 digits` };
+  if (/^(\d)\1+$/.test(s) || /0{6}$/.test(s)) return { ok: false, reason: `"${s}" looks like a placeholder` };
+  const d = s.split('').map(Number), check = d.pop();
+  let sum = 0;
+  d.reverse().forEach((x, i) => { sum += x * (i % 2 === 0 ? 3 : 1); });
+  if ((10 - (sum % 10)) % 10 !== check) return { ok: false, reason: `"${s}" has a wrong check digit` };
+  return { ok: true, value: s, type: s.length === 13 ? 'EAN' : s.length === 12 ? 'UPC' : 'GTIN' };
+}
+
+// ── SKUs / own colour / duplicates ───────────────────────────────────────────
+const parseSku = sku => { const m = /^UD-(\d+)(?:-(\d+))?$/i.exec(String(sku || '').trim()); return m ? { cfsId: m[1], varId: m[2] || null } : null; };
+/** The product's own CFS product id: custom.iproductid, else the first variant's */
+function ownCfsId(p) {
+  const iid = t(p.metafields['custom.iproductid']);
+  if (/^\d+$/.test(iid)) return iid;
+  return parseSku(p.variants[0]?.sku)?.cfsId || null;
+}
+/** SKUs that make this product (its own colour) — used for the duplicate check */
+function ownSkus(p) {
+  const own = ownCfsId(p);
+  const skus = p.variants.filter(v => parseSku(v.sku)?.cfsId === own).map(v => v.sku);
+  return skus.length ? skus : p.variants.slice(0, 1).map(v => v.sku).filter(Boolean);
+}
+/** Own colour's variants first, then the rest in file order */
+function orderVariants(p) {
+  const own = ownCfsId(p);
+  const mine = p.variants.filter(v => parseSku(v.sku)?.cfsId === own);
+  return [...mine, ...p.variants.filter(v => !mine.includes(v))];
+}
+
+// ── "Default" colours ────────────────────────────────────────────────────────
+const COLOUR_OPT_RE = /colou?r|finish|shade/i;
+const titleCaseWords = s => String(s).toLowerCase().replace(/\b([a-z])/g, (m, c) => c.toUpperCase())
+  .replace(/(?!^)\b(And|Of|With|Y)\b/g, w => w.toLowerCase());
+/** The first run of colour/finish words in a CFS title ("Lune Natural Mango Wood…" → "Natural Mango") */
+function titleColourWords(title) {
+  const words = String(title || '').split(/\s+/);
+  let run = [];
+  for (const w of words) {
+    const clean = w.replace(/[^A-Za-z-]/g, '');
+    if (clean && colourWords(clean).size) run.push(clean);
+    else if (run.length) break;
+  }
+  return run.length && run.length <= 3 ? titleCaseWords(run.join(' ')) : '';
+}
+/**
+ * Fix "Default" option values before creating.
+ *   products: all products of the file (sibling pages are a source: same SKU with a real colour)
+ *   cfsName(sku): CFS product / variant name for a SKU (from the brand's stock feed), or null
+ * Returns Map handle → { renames: { [optionIndex]: { from, to } }, needs: [{ option, reason }], notes }
+ */
+function fixDefaults(products, { cfsName = () => null, edits = {} } = {}) {
+  const skuHomes = new Map();
+  for (const p of products) {
+    for (const v of p.variants) {
+      if (!v.sku) continue;
+      const opts = p.optionNames.map((n, i) => ({ name: n, value: v.values[i] }));
+      if (!skuHomes.has(v.sku)) skuHomes.set(v.sku, []);
+      skuHomes.get(v.sku).push({ handle: p.handle, title: p.title, status: 'FILE', options: opts });
+    }
+  }
+  const out = new Map();
+  for (const p of products) {
+    const shaped = {
+      id: p.handle, title: p.title, handle: p.handle, vendor: p.vendor, iid: ownCfsId(p),
+      options: p.optionNames.map((name, i) => ({ id: String(i), name, optionValues: [...new Set(p.variants.map(v => v.values[i]).filter(x => x !== undefined && x !== ''))].map(n => ({ id: n, name: n })) })),
+      variants: p.variants.map(v => ({ id: v.sku, sku: v.sku, selectedOptions: p.optionNames.map((n, i) => ({ name: n, value: v.values[i] })) })),
+    };
+    const rows = findDefaults(shaped, { skuHomes, cfsName });
+    const res = { renames: {}, needs: [], notes: [] };
+    for (const r of rows) {
+      const idx = Number(r.optionId);
+      const isColour = COLOUR_OPT_RE.test(r.optionName);
+      const taken = new Set((r.otherValues || []).map(x => x.toLowerCase()));
+      const free = v => v && !isDefault(v) && !taken.has(v.toLowerCase());
+      const edited = edits[p.handle]?.[r.optionName];
+      if (edited) { res.renames[idx] = { from: r.current, to: edited, source: 'typed by staff', confidence: 'staff' }; continue; }
+      // 1. the product's own colour metafield (plan source 1)
+      const mfColour = isColour ? t(p.metafields['custom.color']) || t(p.metafields['custom.filt_color']) : '';
+      if (free(mfColour)) { res.renames[idx] = { from: r.current, to: mfColour, source: 'custom.color', confidence: 'high' }; continue; }
+      // 2. defaultColour.js: same SKU on a sibling page / CFS name / title "… - Colour"
+      const val = r.action === 'merge' ? r.mergeInto : r.suggestion;
+      if (val && r.confidence !== 'clash' && r.confidence !== 'none') {
+        res.renames[idx] = { from: r.current, to: val, source: (r.sources || []).join(' + '), confidence: r.confidence };
+        res.notes.push(...(r.notes || []));
+        continue;
+      }
+      // 3. CFS finish name (e.g. "Silver Birch", "Olmo Tabacco") — only for the colour option
+      const finish = isColour ? t(p.metafields['custom.finish']) : '';
+      if (free(finish) && finish.length <= 40) { res.renames[idx] = { from: r.current, to: titleCaseWords(finish), source: 'custom.finish', confidence: 'medium' }; continue; }
+      // 4. colour words in the title ("Lune Natural Mango Wood Dining Table" → "Natural Mango")
+      const tc = isColour ? titleColourWords(p.title) : '';
+      if (free(tc)) { res.renames[idx] = { from: r.current, to: tc, source: 'title colour words', confidence: 'low' }; continue; }
+      res.needs.push({ option: r.optionName, reason: (r.notes || []).join('; ') || 'no colour found' });
+    }
+    out.set(p.handle, res);
+  }
+  return out;
+}
+/** Option values after the Default fix */
+function fixedValues(p, fix) {
+  return p.variants.map(v => v.values.map((val, i) => (fix?.renames[i] && val === fix.renames[i].from ? fix.renames[i].to : val)));
+}
+
+// ── Checks ───────────────────────────────────────────────────────────────────
+const isUrl = s => /^https?:\/\/[^\s]+$/i.test(String(s || ''));
+/** Problems that stop a product (errors) and things to look at (warnings) */
+function checkProduct(p, { fix, existsHandles = new Set(), existsSkus = new Set(), category } = {}) {
+  const errors = [], warnings = [];
+  if (!p.title) errors.push('No title');
+  if (!p.variants.length) errors.push('No variants');
+  const vals = fixedValues(p, fix);
+  p.variants.forEach((v, i) => {
+    if (!v.sku) errors.push(`Variant ${i + 1} has no SKU`);
+    else if (!parseSku(v.sku)) errors.push(`SKU "${v.sku}" is not in the UD-{product}[-{variant}] format`);
+    if (!v.price || !Number.isFinite(Number(v.price))) errors.push(`${v.sku || `Variant ${i + 1}`} has no price`);
+    else if (v.compareAt && Number(v.compareAt) <= Number(v.price)) warnings.push(`${v.sku}: compare-at £${v.compareAt} is not above the price £${v.price}`);
+  });
+  const combos = new Map();
+  vals.forEach((vs, i) => { const k = vs.join(' / '); combos.set(k, (combos.get(k) || 0) + 1); });
+  const dup = [...combos].filter(([, n]) => n > 1).map(([k]) => k);
+  if (dup.length) errors.push(`Repeated option values (${dup.slice(0, 3).join('; ')}${dup.length > 3 ? '…' : ''}) — needs manual set-up`);
+  if (vals.some(vs => vs.some(x => isDefault(x)))) errors.push('Needs a colour: the own colour is still "Default"');
+  if (p.images.some(im => !isUrl(im.src))) warnings.push('Some photo links in the file are not web addresses');
+  if (!t(p.body)) warnings.push('No description');
+  if (!category) warnings.push(`No Shopify category found for Type "${p.type || '(blank)'}" — left empty`);
+  if (existsHandles.has(p.handle)) errors.push('Already in the store (same handle)');
+  const ownHit = ownSkus(p).filter(s => existsSkus.has(s));
+  if (ownHit.length) errors.push(`Already in the store (SKU ${ownHit.join(', ')})`);
+  return { errors, warnings };
+}
+
+// ── Stock ────────────────────────────────────────────────────────────────────
+/** stock: Map sku → brand stock record (utils/brands.buildBrandStock). Variant and product metafields + quantity. */
+function stockFor(p, stock) {
+  const variants = p.variants.map(v => stock.get(v.sku) || null);
+  const matched = variants.filter(Boolean);
+  const prodStatus = matched.some(s => s.stockStatus === 'IN STOCK') ? 'IN STOCK' : (matched.find(s => s.stockStatus)?.stockStatus || '');
+  return { variants, product: { inoutstock: prodStatus, duedate: matched.find(s => s.dueDate)?.dueDate || '' } };
+}
+
+// ── productSet input ─────────────────────────────────────────────────────────
+const COMPARE_AT_KEY = { namespace: 'custom', key: 'cfs_compare_at_price', type: 'money' };
+const IMPORT_MF = { namespace: 'ud_brand_import', key: 'record' };
+const money = s => { const n = Number(s); return Number.isFinite(n) ? n.toFixed(2) : null; };
+
+/**
+ * Everything for productSet (no photos — Image Sync adds them after).
+ * opts: { fix, category, metafields, stock (stockFor result), locationId, currency, collections: [ids],
+ *         title (edited), barcodesField: 'barcode'|'barcodes', record }
+ */
+function productSetInput(p, opts) {
+  const vals = fixedValues(p, opts.fix);
+  const order = orderVariants(p);
+  const idx = order.map(v => p.variants.indexOf(v));
+  const optionValues = p.optionNames.map((_, i) => [...new Set(idx.map(k => vals[k][i]).filter(x => x !== undefined && x !== ''))]);
+  const variants = idx.map((k, pos) => {
+    const v = p.variants[k];
+    const s = opts.stock?.variants[k];
+    const mf = [];
+    const cmp = money(v.compareAt);
+    if (cmp) mf.push({ ...COMPARE_AT_KEY, value: JSON.stringify({ amount: cmp, currency_code: opts.currency || 'GBP' }) });
+    if (s?.stockStatus) mf.push({ namespace: 'custom', key: 'inoutstock', type: 'single_line_text_field', value: s.stockStatus });
+    if (s?.deliveryTime) mf.push({ namespace: 'custom', key: 'vnotificationtitle', type: 'single_line_text_field', value: s.deliveryTime });
+    if (s?.dueDate) mf.push({ namespace: 'custom', key: 'duedate', type: 'single_line_text_field', value: s.dueDate });
+    const bc = checkBarcode(v.barcode);
+    const out = {
+      position: pos + 1,
+      optionValues: p.optionNames.map((name, i) => ({ optionName: name, name: vals[k][i] })),
+      sku: v.sku, price: money(v.price), inventoryPolicy: v.policy, taxable: v.taxable,
+      inventoryItem: { tracked: true, requiresShipping: v.requiresShipping },
+      metafields: mf,
+    };
+    if (bc.ok) { if (opts.barcodesField === 'barcodes') out.barcodes = [{ value: bc.value, type: bc.type }]; else out.barcode = bc.value; }
+    if (opts.locationId && s) out.inventoryQuantities = [{ locationId: opts.locationId, name: 'available', quantity: s.qty || 0 }];
+    return out;
+  });
+  const metafields = [...(opts.metafields || [])].filter(m => !(m.namespace === 'custom' && ['inoutstock', 'duedate'].includes(m.key)));
+  if (opts.stock?.product.inoutstock) metafields.push({ namespace: 'custom', key: 'inoutstock', type: 'single_line_text_field', value: opts.stock.product.inoutstock });
+  if (opts.stock?.product.duedate) metafields.push({ namespace: 'custom', key: 'duedate', type: 'single_line_text_field', value: opts.stock.product.duedate });
+  if (opts.record) metafields.push({ ...IMPORT_MF, type: 'json', value: JSON.stringify(opts.record) });
+  const input = {
+    handle: p.handle, title: opts.title || p.title, descriptionHtml: p.body || '', vendor: opts.vendor || p.vendor,
+    status: 'DRAFT', tags: tagsFor(p),
+    productOptions: p.optionNames.map((name, i) => ({ name, position: i + 1, values: optionValues[i].map(n => ({ name: n })) })),
+    variants, metafields,
+  };
+  if (opts.category) { input.category = opts.category.id; input.productType = opts.category.name; }
+  else if (p.type) input.productType = p.type;
+  if (p.seoTitle || p.seoDescription) input.seo = { title: p.seoTitle || undefined, description: p.seoDescription || undefined };
+  if (opts.collections?.length) input.collections = opts.collections;
+  return input;
+}
+
+// ── Photos fallback (export file) ────────────────────────────────────────────
+/**
+ * Image Sync matches by SKU → CFS product id → gallery feed. For CFS products that are in neither
+ * the feed nor the backup gallery file, build a feed-style record from the export's own photos:
+ *   own colour  → photos whose alt is "Default" (or the own colour), in Image Position order
+ *   sibling     → photos whose alt is that colour; else just its Variant Image
+ * Returns Map cfsId → { iProductId, vSKU, mainImage, galleryCount, galleryImages, fromExport: true }
+ */
+function exportPhotoRecords(p, fix, missingIds) {
+  const out = new Map();
+  const vals = fixedValues(p, fix);
+  const colourIdx = Math.max(0, p.optionNames.findIndex(n => /colou?r|finish|shade/i.test(n)));
+  const own = ownCfsId(p);
+  for (const id of missingIds) {
+    const vIdx = p.variants.findIndex(v => parseSku(v.sku)?.cfsId === id);
+    if (vIdx < 0) continue;
+    const rawColour = p.variants[vIdx].values[colourIdx] || '';
+    const colour = vals[vIdx][colourIdx] || '';
+    const want = new Set([rawColour, colour].map(x => x.toLowerCase()));
+    if (id === own) want.add('default');
+    let photos = p.images.filter(im => want.has(String(im.alt || '').toLowerCase())).map(im => im.src);
+    if (!photos.length && p.variants[vIdx].variantImage) photos = [p.variants[vIdx].variantImage];
+    if (!photos.length && id === own && p.images.length) photos = [p.images[0].src];
+    photos = [...new Set(photos.filter(isUrl))];
+    if (!photos.length) continue;
+    out.set(id, { iProductId: id, vSKU: p.variants[vIdx].sku, mainImage: photos[0], galleryCount: photos.length - 1, galleryImages: photos.slice(1), fromExport: true });
+  }
+  return out;
+}
+
+// ── CSV log ──────────────────────────────────────────────────────────────────
+function toCsv(rows, cols) {
+  const q = v => { const s = v === undefined || v === null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return [cols.join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\n');
+}
+
+module.exports = {
+  EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
+  REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  convertMetafield, productMetafields, checkBarcode,
+  parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,
+  COMPARE_AT_KEY, IMPORT_MF, productSetInput, exportPhotoRecords, toCsv, categoryFor,
+};
