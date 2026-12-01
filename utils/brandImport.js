@@ -173,12 +173,92 @@ function categoryGroups(p) {
 /** All usable category names in order (for the blank-Type fallback) */
 const categoryOrder = p => p.categories.filter(n => !isSeasonal(n) && !isDepartment(n));
 
-function tagsFor(p) {
+// ── Existing collection rules (the store's smart collections, read with the app's API version) ──
+// store collection: { title, smart, disjunctive, rules: [{ column, relation, condition }] }
+const RULE_COLUMNS = new Set(['TAG', 'TITLE', 'TYPE', 'VENDOR']);
+const NEGATIVE = new Set(['NOT_EQUALS', 'NOT_CONTAINS']);
+const PROMO_TAGS = new Set(['best sellers', 'clearance', 'no_coupon']);
+// room / style collections ("All Bedroom", "Oak Furniture") — a product only in these still needs a category collection
+const ROOM_RE = /^((all )?(dining|dining room|bedroom|living|living room|garden)|home office|.+ furniture)$/i;
+const lc = s => String(s || '').toLowerCase();
+/** Store collections from older callers only have tags / vendors lists → turn them into rules */
+const withRules = c => (c.rules ? c : { ...c, disjunctive: !!c.disjunctive,
+  rules: [...(c.tags || []).map(t => ({ column: 'TAG', relation: 'EQUALS', condition: t })), ...(c.vendors || []).map(v => ({ column: 'VENDOR', relation: 'EQUALS', condition: v }))] });
+/** Collections that would take any product (promotions, "everything but X", empty or unreadable rules) aren't real homes */
+const isHomeCollection = c => c.smart && (c.rules || []).length > 0 && c.rules.every(r => RULE_COLUMNS.has(r.column))
+  && c.rules.some(r => !NEGATIVE.has(r.relation)) && !c.rules.some(r => r.column === 'TAG' && PROMO_TAGS.has(lc(r.condition)));
+function ruleMatches(r, p) {
+  const field = r.column === 'TITLE' ? p.title : r.column === 'TYPE' ? p.type : r.column === 'VENDOR' ? p.vendor : null;
+  const cond = lc(r.condition);
+  if (r.column === 'TAG') return r.relation === 'EQUALS' ? (p.tags || []).some(t => lc(t) === cond) : null;
+  switch (r.relation) {
+    case 'EQUALS': return lc(field) === cond;
+    case 'NOT_EQUALS': return lc(field) !== cond;
+    case 'CONTAINS': return lc(field).includes(cond);
+    case 'NOT_CONTAINS': return !lc(field).includes(cond);
+    case 'STARTS_WITH': return lc(field).startsWith(cond);
+    case 'ENDS_WITH': return lc(field).endsWith(cond);
+    default: return null;
+  }
+}
+/** Would Shopify put this product ({ title, tags, vendor, type }) in this smart collection? */
+function collectionMatches(c, p) {
+  c = withRules(c);
+  if (!isHomeCollection(c)) return false;
+  const res = c.rules.map(r => ruleMatches(r, p));
+  if (res.includes(null)) return false;
+  return c.disjunctive ? res.some(Boolean) : res.every(Boolean);
+}
+/** Existing smart collections the product joins: { category: [titles], room: [titles] } */
+function homesFor(p, store) {
+  const hit = store.filter(c => collectionMatches(c, p)).map(c => c.title);
+  return { category: hit.filter(t => !ROOM_RE.test(t.trim())), room: hit.filter(t => ROOM_RE.test(t.trim())) };
+}
+/** Tags that existing (not brand-only) smart collections pick products up by: lower case → the store's spelling */
+function storeTagSet(store) {
+  const out = new Map();
+  for (const c of store.map(withRules)) {
+    if (!isHomeCollection(c) || c.rules.some(r => r.column === 'VENDOR')) continue;
+    for (const r of c.rules) if (r.column === 'TAG' && r.relation === 'EQUALS' && !isSeasonal(r.condition)) out.set(lc(r.condition), r.condition);
+  }
+  return out;
+}
+// Title words → the tag existing products of that kind carry (only used when a store collection uses that tag)
+const TITLE_TAGS = [
+  [t => /\bvases?\b/i.test(t), 'Vases'], [t => /\bclocks?\b/i.test(t), 'Clocks'], [t => /\btable lamps?\b/i.test(t), 'Table Lamps'],
+  [t => /\bfloor lamps?\b/i.test(t), 'Floor Lamps'], [t => /\bwall (lamps?|lights?)\b/i.test(t), 'Wall Lamps'], [t => /\bpendant\b/i.test(t), 'Pendant Lights'],
+  [t => /\brugs?\b/i.test(t), 'Rugs'], [t => /\bthrows?\b/i.test(t), 'Throws'], [t => /\bwall shel(f|ves)\b/i.test(t), 'Wall Shelves'],
+  [t => /\bmirrors?\b/i.test(t) && !/mirrored|table/i.test(t), 'Mirrors'],   // same exclusions as the store's "Mirror" collection
+];
+const DECOR_CATEGORY = /^(decorative items|home accessories|serving trays|candle holders( and lanterns)?|sculptures|wall art|ornaments)$/i;
+const DECOR_TITLE = /\b(trays?|sculptures?|candle|candles|lanterns?|wall art|jars?|bottles?|ornaments?|figurines?|bowls?|accessory box|storage box|decor)\b/i;
+
+/**
+ * Tags for the product: the file's tags + the 2 main CFS category names + the range,
+ * and — only when an existing collection uses that exact tag (storeTags) —
+ *   other CFS category names ("Hall Cabinets" listed 3rd), the title-word tag ("Vase" → Vases)
+ *   and "Decorative Items" for decor pieces (trays, sculptures, candle holders…).
+ */
+const FURNITURE_TITLE = /\b(tables?(?! runners?)|chairs?|footstools?|pouff?es?|poufs?|sofas?|racks?|trunks?|cabinets?|stools?|benches|bench|beds?|desks?|bookcases?|sideboards?|wardrobes?|trolley|headboards?|shelving)\b/i;
+const isFurniture = p => /^furniture\b/i.test(p.type || '') || FURNITURE_TITLE.test(p.title || '');
+
+function tagsFor(p, { storeTags } = {}) {
   const out = [], seen = new Set();
-  for (const x of [...p.tags, ...categoryGroups(p).real]) {
-    const k = x.toLowerCase();
-    if (!x || seen.has(k) || isSeasonal(x)) continue;
+  const furniture = isFurniture(p);
+  const add = x => {
+    const k = lc(x);
+    if (!x || seen.has(k) || isSeasonal(x)) return;
+    if (furniture && k === 'decorative items') return;   // CFS lists pouffes / trunks / coat racks there; it would put them in Home Decor
     seen.add(k); out.push(x);
+  };
+  for (const x of [...p.tags, ...categoryGroups(p).real]) add(x);
+  if (p.range) add(p.range);   // range collections are smart: tag = "{Brand} {Range}"
+  if (storeTags && storeTags.size) {
+    const known = n => storeTags.get(lc(n));
+    for (const n of categoryGroups(p).other) if (known(n) && !isDepartment(n)) add(known(n));
+    for (const [test, tag] of TITLE_TAGS) if (known(tag) && test(p.title)) add(known(tag));
+    const decor = !furniture && (p.categories.some(n => DECOR_CATEGORY.test(n.trim())) || DECOR_TITLE.test(p.title));
+    if (decor && known('Decorative Items')) add(known('Decorative Items'));
   }
   return out;
 }
@@ -203,9 +283,14 @@ const isBrandCategoryRange = short => CATEGORY_WORDS.test(short) && !/\b(bedroom
  *            title, status: 'exists'|'near'|'new', existing?, near?, smart, rule?, ticked, products: [handles] }]
  */
 function planCollections(products, { vendor, code, store = [], rangeOwners = new Map() }) {
+  store = store.map(withRules);
   const byTitle = new Map(store.map(c => [normTitle(c.title), c]));
+  // existing smart collections that take a product by this tag alone ("Bar Table and Stools" takes tag Barstools OR …)
   const byTag = new Map();
-  for (const c of store) if (c.smart && c.tags?.length === 1 && !(c.vendors || []).length) byTag.set(normTitle(c.tags[0]), c);
+  for (const c of store) {
+    if (!isHomeCollection(c) || c.rules.some(r => r.column === 'VENDOR') || !(c.disjunctive || c.rules.length === 1)) continue;
+    for (const r of c.rules) if (r.column === 'TAG' && r.relation === 'EQUALS' && !byTag.has(normTitle(r.condition))) byTag.set(normTitle(r.condition), c);
+  }
   const near = title => {
     const s = singular(normTitle(title));
     return store.find(c => singular(normTitle(c.title)) === s && normTitle(c.title) !== normTitle(title)) || null;
@@ -257,17 +342,22 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
             smart: true, rule: { tags: [cat], vendor }, ticked: !ex };
         }, p.handle);
       } else {
+        // smart, like the other brands' ranges: tag = "{Brand} {Range}" (the export's range, which every product carries as a tag)
+        const ours = c => !!c && c.smart && c.rules.some(r => r.column === 'TAG' && lc(r.condition) === lc(p.range));
+        const owned = c => {   // an existing collection with this title is ours if it uses our range tag, or (manual) only holds our products
+          if (c.smart) return ours(c);
+          const owners = rangeOwners.get(normTitle(c.title));
+          return !(owners && owners.size && ![...owners].some(v => normBrand(v) === normBrand(vendor)));
+        };
         let title = `Urban Deco ${short}`;
         const ex = byTitle.get(normTitle(title));
-        const owners = rangeOwners.get(normTitle(title));
-        // name taken by another brand's range → add the brand ("Urban Deco Toulon Eleonora")
-        const clash = ex && owners && owners.size && ![...owners].some(v => normBrand(v) === normBrand(vendor));
+        const clash = !!ex && !owned(ex);   // name taken by another brand's range → add the brand ("Urban Deco Toulon Eleonora")
         if (clash) title = `Urban Deco ${short} ${vendor}`;
-        const ex2 = byTitle.get(normTitle(title));
-        add(`rg:${normTitle(title)}`, () => ({ key: `rg:${normTitle(title)}`, kind: 'range', group: 'range', title, cfsRange: p.range,
+        const ex2 = byTitle.get(normTitle(title)) || store.find(ours) || null;
+        add(`rg:${normTitle(title)}`, () => ({ key: `rg:${normTitle(title)}`, kind: 'range', group: 'range', title: ex2 ? ex2.title : title, cfsRange: p.range,
           clashWith: clash ? ex.title : null,
           status: ex2 ? 'exists' : 'new', existing: ex2 ? { id: ex2.id, title: ex2.title, handle: ex2.handle, smart: !!ex2.smart } : undefined,
-          smart: false, ticked: true }), p.handle);
+          smart: ex2 ? !!ex2.smart : true, rule: { tags: [p.range] }, ticked: !ex2 || !ex2.smart }), p.handle);
       }
     }
   }
@@ -511,7 +601,7 @@ function productSetInput(p, opts) {
   if (opts.record) metafields.push({ ...IMPORT_MF, type: 'json', value: JSON.stringify(opts.record) });
   const input = {
     handle: p.handle, title: opts.title || p.title, descriptionHtml: p.body || '', vendor: opts.vendor || p.vendor,
-    status: 'DRAFT', tags: tagsFor(p),
+    status: 'DRAFT', tags: tagsFor(p, { storeTags: opts.storeTags }),
     productOptions: p.optionNames.map((name, i) => ({ name, position: i + 1, values: optionValues[i].map(n => ({ name: n })) })),
     variants, metafields,
   };
@@ -561,7 +651,7 @@ function toCsv(rows, cols) {
 module.exports = {
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,
   COMPARE_AT_KEY, IMPORT_MF, productSetInput, exportPhotoRecords, toCsv, categoryFor,

@@ -123,11 +123,13 @@ t('CSV Status / Published columns ignored', () => {
 });
 
 // ── Collections ──
-t('collections: range manual, brand-category smart (tag + vendor), existing found', () => {
+t('collections: range smart (tag = brand range), brand-category smart (tag + vendor), existing found', () => {
   const store = [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', smart: true, tags: ['Beds'], vendors: [] }];
   const cols = B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store });
   const range = cols.find(c => c.kind === 'range');
-  assert.strictEqual(range.title, 'Urban Deco Solana'); assert.strictEqual(range.smart, false);
+  assert.strictEqual(range.title, 'Urban Deco Solana'); assert.strictEqual(range.smart, true);
+  assert.deepStrictEqual(range.rule, { tags: [bed.range] }); assert.strictEqual(range.ticked, true);
+  assert(B.tagsFor(bed).includes(bed.range), 'every product carries its range tag');
   assert.strictEqual(cols.find(c => c.kind === 'category' && c.title === 'Beds').status, 'exists');
   assert(!cols.some(c => c.kind === 'brand-category'), 'a real range is not a brand-category group');
   // CFS "range" that is really a category ("Kelston House Beds") → smart brand + category collection
@@ -139,6 +141,57 @@ t('collections: range manual, brand-category smart (tag + vendor), existing foun
   const store2 = [...store, { id: 'gid://shopify/Collection/2', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: false, tags: [], vendors: [] }];
   const cols2 = B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store2, rangeOwners: new Map([[B.normTitle('Urban Deco Solana'), new Set(['Urban Deco'])]]) });
   assert.strictEqual(cols2.find(c => c.kind === 'range').title, 'Urban Deco Solana Kelston House');
+  // our range already exists as a smart collection on our range tag → found, not created again
+  const store3 = [...store, { id: 'gid://shopify/Collection/3', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: bed.range }] }];
+  const r3 = B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store3 }).find(c => c.kind === 'range');
+  assert.strictEqual(r3.status, 'exists'); assert.strictEqual(r3.ticked, false);
+  // same title, but smart on ANOTHER brand's tag → brand appended
+  const store4 = [...store, { id: 'gid://shopify/Collection/4', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Livingfurn Solana' }] }];
+  assert.strictEqual(B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store4 }).find(c => c.kind === 'range').title, 'Urban Deco Solana Kelston House');
+});
+
+// ── Existing collection rules (real store rules) ──
+const RULESTORE = [
+  { title: 'Hall Cabinets', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Hall Cabinets' }] },
+  { title: 'Home Decor', smart: true, disjunctive: true, rules: ['Mirrors', 'Clocks', 'Vases', 'Decorative Items'].map(c => ({ column: 'TAG', relation: 'EQUALS', condition: c })) },
+  { title: 'Vases', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Vases' }] },
+  { title: 'Mirror', smart: true, rules: [{ column: 'TITLE', relation: 'CONTAINS', condition: 'Mirror' }, { column: 'TITLE', relation: 'NOT_CONTAINS', condition: 'Mirrored' }, { column: 'TITLE', relation: 'NOT_CONTAINS', condition: 'Table' }] },
+  { title: 'Bar Table and Stools', smart: true, disjunctive: true, rules: ['Bar Table and Stools', 'Barstools'].map(c => ({ column: 'TAG', relation: 'EQUALS', condition: c })) },
+  { title: 'All Bedroom', smart: true, disjunctive: true, rules: ['Bed', 'Chest', 'Stool'].map(c => ({ column: 'TITLE', relation: 'CONTAINS', condition: c })) },
+  { title: 'Best Sellers', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Best Sellers' }] },
+  { title: 'Urban Deco KH Beds', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Hall Cabinets' }, { column: 'VENDOR', relation: 'EQUALS', condition: 'Kelston House' }] },
+];
+const mk = (title, categories, tags = []) => ({ title, categories, tags, range: '', vendor: 'Mindy Brownes', type: '' });
+t('tags: other CFS names, title words and decor added only when an existing collection uses that tag', () => {
+  const st = B.storeTagSet(RULESTORE);
+  assert(!st.has('best sellers'), 'promotion tags never added'); assert(!st.has('kelston house') && st.has('hall cabinets'));
+  assert(B.tagsFor(mk('Oak Cabinet', ['Hallway Furniture', 'Storage', 'Hall Cabinets', 'Shoe Racks']), { storeTags: st }).includes('Hall Cabinets'));
+  assert(!B.tagsFor(mk('Oak Cabinet', ['Hallway Furniture', 'Storage', 'Shoe Racks']), { storeTags: st }).includes('Shoe Racks'), 'no collection uses it → not added');
+  assert(B.tagsFor(mk('Ribbed Glass Vase', ['Decorative Items', 'Home Accessories']), { storeTags: st }).includes('Vases'));
+  assert(B.tagsFor(mk('Round Wall Mirror', ['Mirrors & Wall Art']), { storeTags: st }).includes('Mirrors'));
+  assert(!B.tagsFor(mk('Mirrored Bedside Table', ['Bedside Tables']), { storeTags: st }).includes('Mirrors'), 'same exclusions as the Mirror collection');
+  assert(B.tagsFor(mk('Gold Serving Tray', ['Serving Trays', 'Kitchen']), { storeTags: st }).includes('Decorative Items'));
+  assert(!B.tagsFor(mk('Oak Dining Table', ['Dining Tables', 'Dining Room Furniture']), { storeTags: st }).includes('Decorative Items'));
+  // furniture CFS lists under "Decorative Items" (pouffes, trunks, coat racks, footstools) stays out of Home Decor — on every path
+  assert(!B.tagsFor(mk('Round Pouffe', ['Pouffes', 'Decorative Items']), { storeTags: st }).includes('Decorative Items'), 'main name');
+  assert(!B.tagsFor(mk('Grey 8 Hooks Coat Rack', ['Living Room Furniture', 'Coat Racks', 'Decorative Items']), { storeTags: st }).includes('Decorative Items'), 'other name');
+  assert(!B.tagsFor(mk('Leather Footstool', ['Decorative Items', 'Footstools'])).includes('Decorative Items'), 'even without store rules');
+  assert(B.tagsFor(mk('Bloom Table Runner', ['Decorative Items', 'Ready Assembled Furniture']), { storeTags: st }).includes('Decorative Items'), 'a table runner is decor');
+  assert(!B.tagsFor(mk('Gold Serving Tray', ['Serving Trays']), { storeTags: B.storeTagSet(RULESTORE.filter(c => c.title !== 'Home Decor')) }).includes('Decorative Items'),
+    'Decorative Items only while Home Decor uses it');
+  assert.deepStrictEqual(B.tagsFor(mk('Gold Serving Tray', ['Serving Trays'])), ['Serving Trays'], 'without store rules: unchanged');
+});
+t('planner: real rules decide where a product goes (tag OR lists, title rules, promotions ignored)', () => {
+  const h = (title, tags) => B.homesFor({ title, tags, vendor: 'Kelston House', type: '' }, RULESTORE);
+  assert.deepStrictEqual(h('Solana Barstool', ['Barstools']).category, ['Bar Table and Stools']);
+  assert.deepStrictEqual(h('Solana Wall Mirror', []).category, ['Mirror']);
+  assert.deepStrictEqual(h('Solana Mirrored Chest', []).category, [], 'Mirrored excluded');
+  assert.deepStrictEqual(h('Solana Dressing Stool', ['Best Sellers']), { category: [], room: ['All Bedroom'] }, 'room only, promotion ignored');
+  assert.deepStrictEqual(h('Vase', ['Vases']).category, ['Home Decor', 'Vases']);
+  // a NEW name whose tag an existing OR-collection already takes → shown as existing
+  const cols = B.planCollections([{ ...bed, categories: ['Barstools', 'Dining Room Furniture'] }], { vendor: 'Kelston House', code: 'KH', store: RULESTORE });
+  const bs = cols.find(c => c.kind === 'category' && c.title === 'Barstools');
+  assert.strictEqual(bs.status, 'exists'); assert.strictEqual(bs.existing.title, 'Bar Table and Stools');
 });
 
 // ── Photos from the export (when the CFS photo feed doesn't have the product) ──

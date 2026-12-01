@@ -183,6 +183,12 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert(chest.warnings.some(w => /"Default" → "Lime White"/.test(w)));
       assert.strictEqual(plan.collections.find(c => c.kind === 'range').title, 'Urban Deco Solana');
       assert.strictEqual(plan.collections.find(c => c.title === 'Beds').status, 'exists');
+      // where each product goes, from the store's real rules: the bed joins "Beds"; the chest has no category collection in this store
+      const bedRow = plan.rows.find(r => /bed/.test(r.handle));
+      assert(bedRow.collections.includes('Beds') && !bedRow.noHome, JSON.stringify(bedRow.collections));
+      assert(bedRow.collections.includes('Urban Deco Solana (new)'), 'new range shown');
+      assert(chest.noHome && chest.warnings.some(w => /Not in any existing category collection/.test(w)));
+      assert(plan.rows.every(r => r.tags.includes('Kelston House Solana')), 'range tag for the smart range');
       assert.strictEqual(shop.sets.length + shop.mfSets.length, writesBefore, 'planner writes nothing');
     });
     await t('planner edit: staff colour wins, title change kept', async () => {
@@ -192,15 +198,15 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       await post('/plan/edit', { sessionId, handle: chest.handle, colours: { Color: '' }, title: '' });   // back to the file's values
     });
     let colRun;
-    await t('collections: dry run changes nothing; live creates the range unpublished with a run record', async () => {
+    await t('collections: dry run changes nothing; live creates the range (smart, tag = the brand range) unpublished with a run record', async () => {
       const key = plan.collections.find(c => c.kind === 'range').key;
       let { last } = await sse('/collections', { sessionId, keys: [key], dryRun: true });
-      assert.strictEqual(last.type, 'done'); assert(/Would create manual collection/.test(last.log[0].result));
+      assert.strictEqual(last.type, 'done'); assert(last.log[0].result.includes('Would create smart collection (tag = Kelston House Solana)'), last.log[0].result);
       assert.strictEqual(shop.collections.length, 1);
       ({ last } = await sse('/collections', { sessionId, keys: [key], dryRun: false }));
       assert.strictEqual(last.type, 'done', JSON.stringify(last));
       const made = shop.collections.find(c => c.title === 'Urban Deco Solana');
-      assert(made && made.ruleSet === null, 'manual collection');
+      assert(made && made.ruleSet && made.ruleSet.rules[0].condition === 'Kelston House Solana', 'smart range collection');
       assert.strictEqual(made.record.runId, last.runId);
       assert(!shop.published.includes(made.id), 'not published');
       colRun = last.runId;
@@ -245,8 +251,8 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(shop.throttleNextSet, 0, 'THROTTLED once, then retried');
       assert.strictEqual(shop.variantDefs[0].key, 'cfs_compare_at_price'); assert.strictEqual(shop.variantDefs[0].type, 'money');
       assert(shop.sets.every(i => i.status === 'DRAFT'));
-      const range = shop.collections.find(c => c.title === 'Urban Deco Solana');
-      assert(shop.sets.every(i => i.collections.includes(range.id)), 'added to the ticked range');
+      // the range is smart (tag = Kelston House Solana) → products join it by their tag, nothing added by hand
+      assert(shop.sets.every(i => i.tags.includes('Kelston House Solana')), 'range tag on every product');
       assert.strictEqual(applied.length, 2, 'photos for both');
       const made = shop.products.filter(p => p.record?.runId === last.runId);
       assert.strictEqual(made.length, 2);

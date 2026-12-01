@@ -133,9 +133,9 @@
   <!-- 3. Collections -->
   <div class="card off" id="c3">
     <div class="card-title"><span class="num">3</span> Collections</div>
-    <p class="help">Category names become <b>tags</b>, so existing smart collections pick the products up by themselves. Ranges become
-      <b>Urban Deco {Range}</b> (manual). Brand + category groups become <b>Urban Deco {code} {Category}</b> (smart: tag + vendor).
-      New collections are created <b>unpublished</b>. Seasonal / sale names are never used. Create collections <b>before</b> products, so the products are added to the ranges.</p>
+    <p class="help">Category names become <b>tags</b>, so the existing smart collections pick the products up by themselves (checked against each collection's real rules).
+      Ranges become <b>Urban Deco {Range}</b> (smart: tag = "{Brand} {Range}", like the other brands). Brand + category groups become <b>Urban Deco {code} {Category}</b> (smart: tag + vendor).
+      New collections are created <b>unpublished</b>. Seasonal / sale names are never used. Unticked NEW category names are only needed for products marked "no category collection".</p>
     <div class="scroll"><table><thead><tr><th></th><th>Collection</th><th>Kind</th><th>Status</th><th>Products</th><th>How</th></tr></thead><tbody id="colRows"></tbody></table></div>
     <details><summary id="otherSummary">Other category names (not needed, unticked)</summary>
       <div class="scroll"><table><tbody id="colOther"></tbody></table></div></details>
@@ -335,12 +335,14 @@ function gotPlan(p) {
 const STATUS_TEXT = { ready: 'Ready', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
 function renderStats() {
   const c = plan.rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
-  $('planStats').innerHTML = [['', 'All', plan.rows.length], ...Object.keys(STATUS_TEXT).filter(k => c[k]).map(k => [k, STATUS_TEXT[k], c[k]])]
+  const homeless = plan.rows.filter(r => r.noHome).length;
+  $('planStats').innerHTML = [['', 'All', plan.rows.length], ...Object.keys(STATUS_TEXT).filter(k => c[k]).map(k => [k, STATUS_TEXT[k], c[k]]),
+    ...(homeless ? [['nohome', 'No category collection', homeless]] : [])]
     .map(([k, l, n]) => `<div class="stat s-${k} ${filterStatus === k ? 'on' : ''}" onclick="filterStatus='${k}';renderStats();renderRows()"><b>${n}</b><span>${l}</span></div>`).join('');
 }
 function shownRows() {
   const q = $('fText').value.toLowerCase(), ty = $('fType').value, cf = $('fCfs').value, rg = $('fRange').value;
-  return plan.rows.filter(r => (!filterStatus || r.status === filterStatus) && (!q || (r.title + ' ' + r.handle).toLowerCase().includes(q))
+  return plan.rows.filter(r => (!filterStatus || (filterStatus === 'nohome' ? r.noHome : r.status === filterStatus)) && (!q || (r.title + ' ' + r.handle).toLowerCase().includes(q))
     && (!ty || r.category === ty) && (!cf || r.cfsCategories.includes(cf)) && (!rg || r.range === rg));
 }
 function renderRows() {
@@ -369,6 +371,7 @@ function showDetail(h) {
     <div class="row"><button class="btn small" onclick="saveEdit('${esc(h)}')">Save changes</button><button class="btn secondary small" onclick="$('detail').innerHTML=''">Close</button></div>
     ${r.errors.map(e => `<div class="errl small">✗ ${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warnl small">⚠ ${esc(w)}</div>`).join('')}
     <div class="small" style="margin-top:8px"><b>Category:</b> ${esc(r.category || '(none)')} <span class="muted">(from ${esc(r.categoryFrom || '-')})</span> · <b>Range:</b> ${esc(r.range || '-')}</div>
+    <div class="small"><b>Will be in:</b> ${r.collections.map(esc).join(', ') || '<span class="warnl">no collection</span>'}</div>
     <div class="small"><b>Tags:</b> ${r.tags.map(esc).join(', ')}</div>
     <div class="small"><b>CFS categories:</b> ${r.cfsCategories.map(esc).join(', ')} · <b>Own SKUs:</b> ${r.ownSkus.map(esc).join(', ')}</div>
     <p class="muted small" style="margin-top:6px">Run step 4 as a dry run with this product ticked to see the variants, prices, stock and photos it would get.</p></div>`;
@@ -389,14 +392,17 @@ async function saveEdit(h) {
 function alertBox(m) { setStatus('planStatus', m, 'err'); }
 
 // ── 3. Collections ──
-const HOW = c => c.status === 'exists' ? (c.existing.smart ? 'Exists (smart) — products join by tag' : 'Exists (manual) — products are added')
+const HOW = c => c.status === 'exists'
+    ? (c.existing.smart ? `Exists${c.existing.title !== c.title ? ` as "${c.existing.title}"` : ''} (smart) — products join by tag` : 'Exists (manual) — products are added')
   : c.status === 'near' ? `Similar: "${c.near.title}"` : c.status === 'created' ? 'Created in this session'
-  : c.smart ? `New smart: tag = ${(c.rule.tags || []).join(', ')}${c.rule.vendor ? ' AND vendor = ' + c.rule.vendor : ''}` : 'New manual (products added)';
+  : (c.smart ? `New smart: tag = ${(c.rule.tags || []).join(', ')}${c.rule.vendor ? ' AND vendor = ' + c.rule.vendor : ''}` : 'New manual (products added)')
+    + (c.kind === 'category' && c.alsoIn && c.alsoIn.length ? ` · products already go to: ${c.alsoIn.join(', ')}` : '');
+const HOMELESS = c => c.kind === 'category' && c.withoutHome ? `<div class="warnl small">⚠ ${c.withoutHome} product(s) with no existing category collection — tick this if they need one</div>` : '';
 function colRow(c) {
   const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
   return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
     <td><b>${esc(c.title)}</b>${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
-    <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}</td></tr>`;
+    <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}${HOMELESS(c)}</td></tr>`;
 }
 function renderCollections() {
   const main = plan.collections.filter(c => c.group !== 'other'), other = plan.collections.filter(c => c.group === 'other');

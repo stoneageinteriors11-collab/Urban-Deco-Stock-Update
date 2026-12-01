@@ -190,7 +190,8 @@ async function storeCollections(client) {
       let record = null; try { record = c.importRecord?.value ? JSON.parse(c.importRecord.value) : null; } catch (_) { record = null; }
       out.push({ id: c.id, title: c.title, handle: c.handle, smart: !!c.ruleSet, disjunctive: !!c.ruleSet?.appliedDisjunctively,
         tags: rules.filter(r => r.column === 'TAG' && r.relation === 'EQUALS').map(r => r.condition),
-        vendors: rules.filter(r => r.column === 'VENDOR').map(r => r.condition), record });
+        vendors: rules.filter(r => r.column === 'VENDOR').map(r => r.condition),
+        rules: rules.map(r => ({ column: r.column, relation: r.relation, condition: r.condition })), record });
     }
     after = d.collections.pageInfo.hasNextPage ? d.collections.pageInfo.endCursor : null;
   } while (after);
@@ -378,13 +379,21 @@ function rowFor(s, p, ctx) {
   const dupHit = chk.errors.find(e => /^Already in the store/.test(e));
   const needs = chk.errors.some(e => /^Needs a colour/.test(e));
   const status = dupHit ? 'in-store' : needs && chk.errors.length === 1 ? 'needs-colour' : chk.errors.length ? 'error' : 'ready';
-  const collections = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.group !== 'other').map(c => c.title);
+  // Where the product will be: existing smart collections it joins by its tags / title (real store rules),
+  // plus the brand collections this import creates (ranges, brand + category)
+  const tags = B.tagsFor(p, { storeTags: ctx.storeTags });
+  const homes = B.homesFor({ title: s.titles[p.handle] || p.title, tags, vendor: s.brand.vendor, type: category?.name || p.type }, ctx.store || []);
+  const planned = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.group !== 'other' && c.status !== 'exists' && c.ticked).map(c => c.title);
+  const manualExisting = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.status === 'exists' && !c.existing.smart).map(c => c.existing.title);
+  const collections = [...new Set([...homes.category, ...manualExisting, ...planned.map(t => `${t} (new)`), ...homes.room])];
+  const noHome = !homes.category.length && !manualExisting.length;
+  if (noHome) chk.warnings.push(`Not in any existing category collection${homes.room.length ? ` (only ${homes.room.join(', ')})` : ''} — tick a NEW collection for it in step 3 if needed`);
   return {
     handle: p.handle, title: s.titles[p.handle] || p.title, fileTitle: p.title, status, errors: chk.errors, warnings: chk.warnings,
     colours: [...new Set(vals.map(v => v[ci]))], options: p.optionNames, variants: p.variants.length,
     priceMin: prices.length ? Math.min(...prices) : null, priceMax: prices.length ? Math.max(...prices) : null,
     photosInFile: p.images.length, type: p.type, category: category?.name || '', categoryFrom: category?.from || '',
-    cfsCategories: B.categoryGroups(p).main, range: p.range, collections, tags: B.tagsFor(p),
+    cfsCategories: B.categoryGroups(p).main, range: p.range, collections, homes: homes.category, noHome, tags,
     renames: fix?.renames || {}, needs: fix?.needs || [], ownSkus: B.ownSkus(p),
     include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready',
   };
@@ -400,19 +409,27 @@ async function buildPlan(s, client, send = () => {}) {
   const exists = await existing(client, { handles: s.products.map(p => p.handle), skus: [...new Set(s.products.flatMap(p => B.ownSkus(p)))] });
   send({ type: 'status', message: 'Reading the store\'s collections…' });
   const store = await storeCollections(client);
+  const storeTags = B.storeTagSet(store);
   const draftCols = B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store });
-  // Range names already used by another brand → add the brand to the name
+  // Range names already used by another brand's manual collection → add the brand to the name
   const rangeOwners = new Map();
-  for (const c of draftCols.filter(c => c.kind === 'range' && c.status === 'exists')) {
+  for (const c of draftCols.filter(c => c.kind === 'range' && c.status === 'exists' && !c.existing.smart)) {
     const d = await gql(client, Q_COLLECTION_VENDORS, { id: c.existing.id });
     rangeOwners.set(B.normTitle(c.title), new Set(d.collection.products.nodes.map(n => n.vendor)));
   }
   const collections = rangeOwners.size ? B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners }) : draftCols;
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
-  const ctx = { defs, stock, fixes, exists, collections };
+  const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
   const rows = s.products.map(p => rowFor(s, p, ctx));
+  // NEW category names: say where their products already go, so staff can see nothing is left out
+  for (const c of collections) {
+    if (c.kind !== 'category' || c.status === 'exists') continue;
+    const rs = rows.filter(r => c.products.includes(r.handle));
+    c.alsoIn = [...new Set(rs.flatMap(r => r.homes))];
+    c.withoutHome = rs.filter(r => r.noHome).length;
+  }
   const counts = rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
-  s.plan = { at: new Date().toISOString(), defs, stock, fixes, exists, collections, rows, stockProblem, counts };
+  s.plan = { at: new Date().toISOString(), defs, stock, fixes, exists, collections, rows, stockProblem, counts, store, storeTags };
   return s.plan;
 }
 const planOut = (s, plan) => ({ sessionId: s.id, brand: s.brand, rows: plan.rows, collections: plan.collections, counts: plan.counts,
@@ -633,7 +650,7 @@ router.post('/create', async (req, res) => {
           line.excluded = (pl.groups || []).flatMap(g => g.excluded.map(x => ({ url: x.url, reason: x.reason })));
           line.photoSource = photo.fromExport.length ? `photos from export file for CFS product(s) ${photo.fromExport.join(', ')}` : photo.feedSource;
           if (!pl.ok || !photos.length) throw Object.assign(new Error(`No usable photos: ${(pl.errors || []).join(' | ') || 'none found'} — product would be skipped`), { skip: true });
-          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids,
+          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
             title: s.titles[h], vendor: s.brand.vendor, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
           line.preview = { status: input.status, productType: input.productType, category: category?.name, tags: input.tags, options: input.productOptions,
             variants: input.variants.map(v => ({ sku: v.sku, options: v.optionValues.map(o => o.name).join(' / '), price: v.price, barcode: v.barcode || v.barcodes?.[0]?.value || '',
@@ -653,7 +670,7 @@ router.post('/create', async (req, res) => {
           }
           // 2. productSet (DRAFT, no photos)
           const record = { runId: run.id, at: new Date().toISOString(), source: s.source, brandId: s.brand.id, checked: false };
-          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids,
+          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
             title: s.titles[h], vendor: s.brand.vendor, record, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
           const d = await gql(client, M_PRODUCT_SET, { input });
           errs(d.productSet, 'Creating the product');
