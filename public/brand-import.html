@@ -488,7 +488,7 @@ const HOMELESS = c => c.kind === 'category' && c.withoutHome ? `<div class="warn
 function colRow(c) {
   const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
   return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
-    <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy">` : ''}<b>${esc(c.title)}</b>${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
+    <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<b>${esc(c.title)}</b>${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
     <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}${HOMELESS(c)}</td></tr>`;
 }
 function rangeImgText(ri, extra = '') {
