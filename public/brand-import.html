@@ -303,7 +303,20 @@ async function uploadFile() {
   if (!r.ok) return setStatus('brandStatus', j.error, 'err');
   showUpload(false); gotSession(j);
 }
+// A new brand / file: nothing from the previous one stays on the page
+function resetPlanView() {
+  filterStatus = '';
+  $('detail').innerHTML = '';
+  $('fText').value = '';
+  for (const id of ['fType', 'fCfs', 'fRange']) $(id).innerHTML = `<option value="">${{ fType: 'All categories', fCfs: 'All CFS categories', fRange: 'All ranges' }[id]}</option>`;
+  for (const id of ['planRows', 'colRows', 'colOther', 'colLog', 'createLog']) $(id).innerHTML = '';
+  for (const id of ['planStatus', 'colStatus', 'createStatus']) setStatus(id, '');
+  $('planStats').innerHTML = ''; $('selCount').textContent = '';
+  if ($('createBar')) $('createBar').style.width = '0';
+  ['c3', 'c4'].forEach(c => $(c).classList.add('off'));
+}
 function gotSession(s) {
+  resetPlanView();
   session = s; plan = null; selected = new Set();
   setStatus('brandStatus', `Loaded from ${s.source}`, 'ok');
   $('fileLine').textContent = `${s.fileName}${s.fileDate ? ' — dated ' + s.fileDate : ''}: ${s.fileVendor} · ${s.products} products · ${s.variants} variants · ${s.images} photos in the file`;
@@ -338,6 +351,8 @@ async function runPlan() {
 }
 function gotPlan(p) {
   plan = p; selected = new Set(p.rows.filter(r => r.include).map(r => r.handle));
+  $('detail').innerHTML = '';   // the open product may not be in this plan
+  if (filterStatus && !p.rows.some(r => (filterStatus === 'nohome' ? r.noHome : r.status === filterStatus))) filterStatus = '';
   setStatus('planStatus', `${p.rows.length} products checked${p.stockProblem ? ' — CFS stock feed problem: ' + p.stockProblem : ` — CFS stock feed: ${p.stockProducts} products`}`, p.stockProblem ? 'err' : 'ok');
   $('planOut').classList.remove('hidden'); $('planCsv').classList.remove('hidden'); $('planCsv').href = `${API}/plan/${session.sessionId}/csv`;
   const opts = (sel, vals, label) => { $(sel).innerHTML = `<option value="">${label}</option>` + [...new Set(vals)].filter(Boolean).sort().map(v => `<option>${esc(v)}</option>`).join(''); };
