@@ -539,7 +539,11 @@ function checkProduct(p, { fix, existsHandles = new Set(), existsSkus = new Set(
   const combos = new Map();
   vals.forEach((vs, i) => { const k = vs.join(' / '); combos.set(k, (combos.get(k) || 0) + 1); });
   const dup = [...combos].filter(([, n]) => n > 1).map(([k]) => k);
-  if (dup.length) errors.push(`Repeated option values (${dup.slice(0, 3).join('; ')}${dup.length > 3 ? '…' : ''}) — needs manual set-up`);
+  if (dup.length) {
+    const groups = dup.map(k => ({ value: k, n: vals.filter(vs => vs.join(' / ') === k).length }));
+    errors.push(`Repeated option values: ${groups.slice(0, 3).map(g => `${g.n} variants would all be "${g.value}"`).join('; ')}${groups.length > 3 ? '…' : ''}`
+      + ' — Shopify needs every variant to have a different value (see "Why" and the variant list below)');
+  }
   if (vals.some(vs => vs.some(x => isDefault(x)))) errors.push('Needs a colour: the own colour is still "Default"');
   if (p.images.some(im => !isUrl(im.src))) warnings.push('Some photo links in the file are not web addresses');
   if (!t(p.body)) warnings.push('No description');

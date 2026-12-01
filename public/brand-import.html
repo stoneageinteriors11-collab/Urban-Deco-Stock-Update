@@ -64,6 +64,10 @@
   .btn.linkbtn:hover { background: rgba(99,102,241,.15); color: #fff; border-color: var(--accent); }
   a { color: var(--accent-hover); } a:hover { color: #fff; }
   details summary { cursor: pointer; color: var(--accent-hover); font-size: 13px; margin: 8px 0; }
+.explain{margin:8px 0;padding:10px 12px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.08);border-radius:8px;font-size:13px;line-height:1.5}
+.explain p{margin:4px 0}.explain ul{margin:4px 0 4px 18px;padding:0}.explain li{margin:3px 0}
+table.vt{margin:8px 0;border-collapse:collapse;width:auto}table.vt th,table.vt td{padding:3px 10px;text-align:left}
+table.vt tr.rep td{background:rgba(239,68,68,.12)}
 </style>
 </head>
 <body>
@@ -359,6 +363,33 @@ function renderRows() {
 }
 function toggleSel(h, on) { if (on) selected.add(h); else selected.delete(h); post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, include: on }).catch(() => {}); $('selCount').textContent = `${selected.size} ticked to create`; }
 function selectAllShown(on) { for (const r of shownRows()) if (r.status === 'ready') { if (on) selected.add(r.handle); else selected.delete(r.handle); } renderRows(); }
+// Plain explanation for "Repeated option values", built from the product's variants
+function repeatedHelp(r) {
+  const rep = (r.variantRows || []).filter(v => v.repeated);
+  if (!rep.length) return '';
+  const groups = {};
+  rep.forEach(v => (groups[v.value] = groups[v.value] || []).push(v));
+  const sources = [...new Set(Object.values(r.renames || {}).map(x => x.source))].join(', ');
+  const items = Object.entries(groups).map(([val, vs]) => {
+    const fromDefault = vs.some(v => /default/i.test(v.fileValue));
+    const others = [...new Set(vs.filter(v => v.otherProduct).map(v => v.cfsId))];
+    const prices = [...new Set(vs.map(v => Number(v.price)))];
+    return `<li><b>${vs.length} variants would all be called “${esc(val)}”</b> (${vs.map(v => esc(v.sku)).join(', ')}).
+      ${fromDefault ? ` In the file they are “Default”, and the app gave them all the same colour${sources ? ` (from ${esc(sources)})` : ''}.` : ' They have the same value in the file.'}
+      ${others.length ? ` They belong to a different CFS product (CFS id ${others.map(esc).join(', ')}), not this product's own (${esc(r.ownCfsId)}).` : ''}
+      ${prices.length > 1 ? ` Their prices are different (${prices.map(money).join(', ')}), so they are probably different items, not the same one.` : ' They all have the same price.'}</li>`;
+  }).join('');
+  return `<div class="explain"><b>Why this product can't be created</b>
+    <p>Shopify needs every variant of a product to have a different option value (e.g. a different colour or size). Here some would end up with the same one, so Shopify would refuse the product:</p>
+    <ul>${items}</ul>
+    <p class="muted">Nothing has been created for this product, and it can't be ticked in step 4 until this is sorted.</p></div>`;
+}
+function variantTable(r) {
+  if (!(r.variantRows || []).length) return '';
+  return `<table class="vt small"><thead><tr><th>SKU</th><th>In the file</th><th>Will be</th><th>Price</th><th>CFS product</th></tr></thead><tbody>
+    ${r.variantRows.map(v => `<tr class="${v.repeated ? 'rep' : ''}"><td>${esc(v.sku)}</td><td>${esc(v.fileValue)}</td><td>${esc(v.value)}${v.repeated ? ' ⚠' : ''}</td>
+      <td>${money(v.price)}</td><td>${esc(v.cfsId)}${v.otherProduct ? ' <span class="warnl">(another product)</span>' : ''}</td></tr>`).join('')}</tbody></table>`;
+}
 function showDetail(h) {
   const r = plan.rows.find(x => x.handle === h);
   const needs = r.needs.map(n => `<div class="row"><label>${esc(n.option)} for the own colour: <input type="text" id="col_${esc(n.option)}" placeholder="type the colour"></label><span class="muted small">${esc(n.reason)}</span></div>`).join('');
@@ -371,6 +402,7 @@ function showDetail(h) {
     <div class="row"><button class="btn small" onclick="saveEdit('${esc(h)}')">Save changes</button><button class="btn secondary small" onclick="$('detail').innerHTML=''">Close</button></div>
     ${r.errors.map(e => `<div class="errl small">✗ ${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warnl small">⚠ ${esc(w)}</div>`).join('')}
     <div class="small" style="margin-top:8px"><b>Category:</b> ${esc(r.category || '(none)')} <span class="muted">(from ${esc(r.categoryFrom || '-')})</span> · <b>Range:</b> ${esc(r.range || '-')}</div>
+    ${repeatedHelp(r)}${variantTable(r)}
     <div class="small"><b>Will be in:</b> ${r.collections.map(esc).join(', ') || '<span class="warnl">no collection</span>'}</div>
     <div class="small"><b>Tags:</b> ${r.tags.map(esc).join(', ')}</div>
     <div class="small"><b>CFS categories:</b> ${r.cfsCategories.map(esc).join(', ')} · <b>Own SKUs:</b> ${r.ownSkus.map(esc).join(', ')}</div>

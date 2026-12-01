@@ -122,6 +122,13 @@ t('CSV Status / Published columns ignored', () => {
   assert.strictEqual(B.productSetInput(live[0], { fix: B.fixDefaults(live, {}).get(live[0].handle), metafields: [], currency: 'GBP', vendor: 'Kelston House' }).status, 'DRAFT');
 });
 
+t('repeated option values: the error says how many variants share which value', () => {
+  const twin = { ...bed, variants: bed.variants.map(v => ({ ...v, values: v.values.map(() => 'Same') })) };
+  const chk = B.checkProduct(twin, { fix: undefined, existsHandles: new Set(), existsSkus: new Set() });
+  const e = chk.errors.find(x => /^Repeated option values/.test(x));
+  assert(e && new RegExp(`${bed.variants.length} variants would all be "Same`).test(e) && /different value/.test(e), e);
+});
+
 // ── Collections ──
 t('collections: range smart (tag = brand range), brand-category smart (tag + vendor), existing found', () => {
   const store = [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', smart: true, tags: ['Beds'], vendors: [] }];

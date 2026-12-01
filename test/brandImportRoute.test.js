@@ -33,7 +33,7 @@ axios.get = async (url, opts = {}) => {
 const shop = {
   meta: null, products: [{ id: 'gid://shopify/Product/1', handle: 'old-thing', title: 'Old Thing', vendor: 'Urban Deco', status: 'ACTIVE', skus: ['UD-999'], record: null }],
   collections: [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', ruleSet: { appliedDisjunctively: false, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Beds' }] }, record: null }],
-  variantDefs: [], next: 100, sets: [], published: [], deleted: [], statusChanges: [], throttleNextSet: 1, mfSets: [],
+  scopes: ['read_products', 'write_products', 'write_publications'], variantDefs: [], next: 100, sets: [], published: [], deleted: [], statusChanges: [], throttleNextSet: 1, mfSets: [],
 };
 const ok = data => ({ data: { data } });
 const throttled = () => ({ data: { errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }],
@@ -76,6 +76,7 @@ axios.post = async (url, body) => {
     const want = new Set(parseOr(v.q).map(x => x[1]));
     return ok({ products: { nodes: shop.products.filter(p => want.has(p.handle)).map(p => ({ id: p.id, handle: p.handle })) } });
   }
+  if (/currentAppInstallation/.test(q)) return ok({ currentAppInstallation: { accessScopes: shop.scopes.map(handle => ({ handle })) } });
   if (/shop \{ currencyCode \}/.test(q)) return ok({ shop: { currencyCode: 'GBP' }, locations: { nodes: [{ id: 'gid://shopify/Location/7', name: 'Shop' }] } });
   if (/products\(first: 1, query/.test(q)) return ok({ products: { nodes: [{ resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }, { publication: { id: 'gid://shopify/Publication/2' } }] } }] } });
   if (/collections\(first: 10, query/.test(q)) return ok({ collections: { nodes: [{ title: 'Sideboards', ruleSet: { rules: [{ column: 'TAG' }] }, resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }] } }] } });
@@ -189,6 +190,7 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert(bedRow.collections.includes('Urban Deco Solana (new)'), 'new range shown');
       assert(chest.noHome && chest.warnings.some(w => /Not in any existing category collection/.test(w)));
       assert(plan.rows.every(r => r.tags.includes('Kelston House Solana')), 'range tag for the smart range');
+      assert(plan.rows.every(r => r.variantRows.length === r.variants && r.variantRows.every(v => !v.repeated)), 'variant list for the detail panel');
       assert.strictEqual(shop.sets.length + shop.mfSets.length, writesBefore, 'planner writes nothing');
     });
     await t('planner edit: staff colour wins, title change kept', async () => {
@@ -242,6 +244,15 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert(/Already in the store \(SKU UD-642060-17484153 on someone-else\)/.test(evs.find(e => e.type === 'product').message));
       assert.strictEqual(shop.sets.length, 0);
       shop.products = shop.products.filter(p => p.handle !== 'someone-else');
+    });
+    await t('no sales-channel permission → live create stops with a plain message, nothing made', async () => {
+      const keep = shop.scopes; shop.scopes = ['read_products', 'write_products'];
+      const before = shop.sets.length;
+      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      shop.scopes = keep;
+      const said = JSON.stringify(last);
+      assert(/isn't allowed to set sales channels/.test(said) && /read_publications/.test(said) && /Nothing was created/.test(said), said);
+      assert.strictEqual(shop.sets.length, before, 'nothing created');
     });
     let prodRun;
     await t('create live: DRAFT, compare-at metafield definition made, THROTTLED retried, channels set, photos added, in the range', async () => {

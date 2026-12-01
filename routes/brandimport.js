@@ -197,6 +197,16 @@ async function storeCollections(client) {
   } while (after);
   return out;
 }
+// Sales channels need the read_publications / write_publications permissions on the app's Shopify connection
+const Q_APP_SCOPES = `query { currentAppInstallation { accessScopes { handle } } }`;
+const CHANNEL_SCOPES = ['read_publications', 'write_publications'];
+async function missingChannelScopes(client) {
+  const d = await gql(client, Q_APP_SCOPES);
+  const have = new Set((d.currentAppInstallation?.accessScopes || []).map(s => s.handle));
+  return CHANNEL_SCOPES.filter(s => !have.has(s) && !(s.startsWith('read_') && have.has(s.replace('read_', 'write_'))));
+}
+const channelScopeMessage = missing => `The app isn't allowed to set sales channels yet (missing Shopify permission: ${missing.join(', ')}). `
+  + 'To fix: open the app\'s home page → "Connect to Shopify", approve the new permissions, then copy the new token into Render (SHOPIFY_ACCESS_TOKEN).';
 async function refPublications(client) {
   const p = await gql(client, Q_REF_PRODUCT_PUBS);
   const product = (p.products.nodes[0]?.resourcePublications.nodes || []).map(n => n.publication.id);
@@ -387,13 +397,22 @@ function rowFor(s, p, ctx) {
   const manualExisting = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.status === 'exists' && !c.existing.smart).map(c => c.existing.title);
   const collections = [...new Set([...homes.category, ...manualExisting, ...planned.map(t => `${t} (new)`), ...homes.room])];
   const noHome = !homes.category.length && !manualExisting.length;
+  // every variant: file value → value it will get, so staff can see repeated values and where they come from
+  const ownId = String(B.ownCfsId(p) || '');
+  const valueCount = new Map();
+  vals.forEach(vs => valueCount.set(vs.join(' / '), (valueCount.get(vs.join(' / ')) || 0) + 1));
+  const variantRows = p.variants.map((v, i) => {
+    const cfsId = String(B.parseSku(v.sku)?.cfsId || '');
+    return { sku: v.sku, fileValue: v.values.join(' / '), value: vals[i].join(' / '), price: v.price, cfsId,
+      otherProduct: !!(cfsId && ownId && cfsId !== ownId), cfsName: ctx.stock?.names.get(v.sku) || '', repeated: valueCount.get(vals[i].join(' / ')) > 1 };
+  });
   if (noHome) chk.warnings.push(`Not in any existing category collection${homes.room.length ? ` (only ${homes.room.join(', ')})` : ''} — tick a NEW collection for it in step 3 if needed`);
   return {
     handle: p.handle, title: s.titles[p.handle] || p.title, fileTitle: p.title, status, errors: chk.errors, warnings: chk.warnings,
     colours: [...new Set(vals.map(v => v[ci]))], options: p.optionNames, variants: p.variants.length,
     priceMin: prices.length ? Math.min(...prices) : null, priceMax: prices.length ? Math.max(...prices) : null,
     photosInFile: p.images.length, type: p.type, category: category?.name || '', categoryFrom: category?.from || '',
-    cfsCategories: B.categoryGroups(p).main, range: p.range, collections, homes: homes.category, noHome, tags,
+    cfsCategories: B.categoryGroups(p).main, range: p.range, collections, homes: homes.category, noHome, tags, variantRows, ownCfsId: ownId,
     renames: fix?.renames || {}, needs: fix?.needs || [], ownSkus: B.ownSkus(p),
     include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready',
   };
@@ -617,6 +636,11 @@ router.post('/create', async (req, res) => {
       if (!s.plan.stock) throw new Error(`The CFS stock feed isn't working (${s.plan.stockProblem || 'unknown problem'}) — products are not created without stock. Try again later.`);
     }
     const { location, currency } = await locationAndCurrency(client);
+    const noChannels = await missingChannelScopes(client);
+    if (noChannels.length) {
+      if (!dryRun) throw new Error(`${channelScopeMessage(noChannels)} Nothing was created.`);
+      send({ type: 'status', message: `⚠ A live run would stop here: ${channelScopeMessage(noChannels)}` });
+    }
     let pubs = { product: [] };
     if (!dryRun) {
       if (await ensureCompareAtDef(client)) send({ type: 'status', message: 'Created the variant metafield "CFS compare-at price" (custom.cfs_compare_at_price)' });
@@ -851,6 +875,8 @@ router.post('/publish-collections', async (req, res) => {
     const client = graphqlClient();
     const ids = new Set(req.body?.collectionIds || []);
     if (!ids.size) throw new Error('No collections selected');
+    const noChannels = await missingChannelScopes(client);
+    if (noChannels.length) throw new Error(`${channelScopeMessage(noChannels)} Nothing was published.`);
     const pubs = await refPublications(client);
     const all = (await storeCollections(client)).filter(c => ids.has(c.id));
     const run = startRunRecord('publish', null);
