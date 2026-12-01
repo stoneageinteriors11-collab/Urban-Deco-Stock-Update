@@ -310,7 +310,7 @@ async function getFeed(force = false) {
         jsonProblem = `${jsonProblem}; CSV: ${e2.message}`;
         console.warn(`  ⚠ CFS image feed pages unavailable — using the uploaded backup file ${got.name}`);
       } catch (_) {
-        throw new Error(`CFS image feed unavailable — JSON: ${jsonProblem}; CSV: ${e2.message} — upload a backup gallery CSV on the Image Sync page to carry on (nothing was changed)`);
+        throw new Error(`CFS image feed unavailable — JSON: ${jsonProblem}; CSV: ${e2.message} — nothing was changed. To carry on: open ${FEED_CSV_URL} in a browser where you are logged in to the CFS admin (an account allowed to download it), save it, then upload a backup gallery CSV (that file) on the Image Sync page.`);
       }
     }
   }

@@ -261,7 +261,12 @@ async function streamInner(url, body, onEvent) {
   }
   return lastEv;
 }
-function setStatus(el, msg, cls) { el.textContent = msg; el.className = 'status' + (cls ? ' ' + cls : ''); }
+const GALLERY_CSV_URL = 'https://www.choicefurnituresuperstore.co.uk/cronItemGalleryUrls.php';
+// Plain text, but links in a message (e.g. the CFS gallery CSV) become clickable
+function setStatus(el, msg, cls) {
+  el.innerHTML = esc(msg).replace(/https?:\/\/[^\s<]+[^\s<.,;:)]/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+  el.className = 'status' + (cls ? ' ' + cls : '');
+}
 function setBar(id, done, total) { const b = $(id); b.classList.remove('hidden'); b.firstElementChild.style.width = total ? Math.round(100 * done / total) + '%' : '0'; }
 function logLine(el, msg, cls) { el.classList.remove('hidden'); const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = msg; el.appendChild(d); el.scrollTop = el.scrollHeight; }
 
@@ -344,7 +349,7 @@ async function loadTypes() {
 function showFeedInfo(u) {
   $('feedInfo').innerHTML = u
     ? `In use if the CFS feed is down: <b>${esc(u.name)}</b> — ${u.total.toLocaleString()} products${u.generated ? `, dated ${esc(u.generated)}` : ''}, uploaded ${new Date(u.uploadedAt).toLocaleString()}. <span style="color:var(--warning)">The server forgets it after a restart — upload again if dry runs say the feed is unavailable.</span>`
-    : 'No backup file uploaded. If the CFS photo feed is down, upload the gallery CSV (iProductId, vSKU, Main Image, Gallery Count, Gallery Image1…).';
+    : `No backup file uploaded. If the CFS photo feed is down, download the gallery CSV from <a href="${GALLERY_CSV_URL}" target="_blank" rel="noopener">${GALLERY_CSV_URL}</a> while logged in to the CFS admin (an account allowed to download it), then upload it here.`;
   $('btnFeedClear').classList.toggle('hidden', !u);
 }
 (async () => { try { showFeedInfo((await (await fetch(API + '/feed/info')).json()).uploadedFeed); } catch (_) {} })();
