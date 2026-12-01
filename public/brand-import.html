@@ -60,6 +60,9 @@
   .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
   .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); background: #fff; }
   .thumbs .x { position: relative; } .thumbs .x span { position: absolute; left: 2px; bottom: 2px; font-size: 9px; background: rgba(0,0,0,.7); padding: 0 3px; border-radius: 3px; }
+  .btn.linkbtn { color: var(--accent-hover); border-color: rgba(129,140,248,.45); }
+  .btn.linkbtn:hover { background: rgba(99,102,241,.15); color: #fff; border-color: var(--accent); }
+  a { color: var(--accent-hover); } a:hover { color: #fff; }
   details summary { cursor: pointer; color: var(--accent-hover); font-size: 13px; margin: 8px 0; }
 </style>
 </head>
@@ -102,7 +105,7 @@
       </div>
       <div class="status" id="saveStatus"></div>
       <p class="help small">Confirming saves the brand in Shopify, so the stock update, product codes, Image Sync and the Other Brands page work for it too.</p>
-      <div class="row"><a class="small" href="#" onclick="showUpload(true);return false">Use an uploaded file instead…</a></div>
+      <div class="row" style="margin-top:10px"><button type="button" class="btn secondary small linkbtn" onclick="showUpload(true)">📤 Use an uploaded file instead…</button></div>
     </div>
   </div>
 
@@ -445,8 +448,8 @@ async function runCreate() {
         if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } }
       } else if (ev.type === 'error') setStatus('createStatus', ev.message, 'err');
       else if (ev.type === 'done') {
-        setStatus('createStatus', ev.dryRun ? `Dry run finished — nothing changed. ${ev.counts.wouldCreate} would be created, ${ev.counts.skipped} skipped. Untick Dry run to create them.`
-          : `${ev.stopped ? 'Stopped. ' : ''}Created ${ev.counts.created}, skipped ${ev.counts.skipped}, failed ${ev.counts.failed}${ev.counts.photoProblems ? `, photo problems ${ev.counts.photoProblems} (retry in step 5)` : ''}. Run ${ev.runId} saved — CSV log in step 6.`, 'ok');
+        setStatus('createStatus', ev.dryRun ? `Dry run finished — nothing changed. ${ev.counts.wouldCreate} would be created, ${ev.counts.skipped} skipped${ev.counts.failed ? `, ${ev.counts.failed} with errors (see the list)` : ''}.${ev.counts.wouldCreate ? ' Untick Dry run to create them.' : ''}`
+          : `${ev.stopped ? 'Stopped. ' : ''}Created ${ev.counts.created}, skipped ${ev.counts.skipped}, failed ${ev.counts.failed}${ev.counts.photoProblems ? `, photo problems ${ev.counts.photoProblems} (retry in step 5)` : ''}. Run ${ev.runId} saved — CSV log in step 6.`, ev.counts.failed ? 'err' : 'ok');
         renderStats(); renderRows();
       }
     });

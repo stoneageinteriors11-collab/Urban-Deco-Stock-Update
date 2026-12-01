@@ -1611,6 +1611,15 @@ async function reattachPhotos(client, productId, mediaIds, orderBefore = []) {
 // The 5-photo limit, white-background / non-square filters, alt text = colour, variant photos and the
 // picture check are all buildProductPlan / applyOne, unchanged. No backup zip: a new product has no
 // photos to lose.
+/** Import only: if every CFS photo feed page is down, carry on with the export file's photos alone */
+async function feedOrEmpty(extraRecords) {
+  try { return await getFeed(); }
+  catch (e) {
+    if (!extraRecords || !extraRecords.size) throw e;
+    console.warn(`  ⚠ Import: CFS photo feed unavailable (${e.message}) — using the photos in the export file`);
+    return { byId: new Map(), source: 'photos from the export file (CFS photo feed unavailable)', unavailable: true };
+  }
+}
 function feedWithExtras(feed, extraRecords) {
   const byId = new Map(feed.byId);
   const fromExport = [];
@@ -1637,7 +1646,7 @@ async function hashFor(session, product, feed, check) {
  * Returns { plan, fromExport, feedSource }
  */
 async function importPhotoPlan({ draft, extraRecords, skipWhiteBg, skipNonSquare, check }) {
-  const base = await getFeed();
+  const base = await feedOrEmpty(extraRecords);
   const { feed, fromExport } = feedWithExtras(base, extraRecords);
   const id = `new:${draft.handle}`;
   const product = { id, handle: draft.handle, title: draft.title, status: 'DRAFT', featuredMedia: null, media: { nodes: [] },
@@ -1651,7 +1660,7 @@ async function importPhotoPlan({ draft, extraRecords, skipWhiteBg, skipNonSquare
 }
 /** Live: run Apply's applyOne for a product that was just created (no photos yet). */
 async function importPhotoApply({ client, productId, extraRecords, skipWhiteBg, skipNonSquare, jobId, send = () => {} }) {
-  const base = await getFeed();
+  const base = await feedOrEmpty(extraRecords);
   const { feed, fromExport } = feedWithExtras(base, extraRecords);
   const product = await fetchProduct(client, productId);
   if (!product) throw new Error('Product not found after creating it');

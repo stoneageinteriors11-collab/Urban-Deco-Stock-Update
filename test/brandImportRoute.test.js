@@ -12,7 +12,7 @@ const B = require('../utils/brandImport');
 const brands = require('../utils/brands');
 
 // ── fake CFS ──
-const CSV = fs.readFileSync(path.join(__dirname, 'fixtures/brand-import-kelston.csv'));
+const CSV = fs.readFileSync(path.join(__dirname, 'fixtures/brand-import-kelston.txt'));
 const LINK = 'https://www.choicefurnituresuperstore.co.uk/exports/shopify_export-kelston-house-249-1764500000.csv';
 let pageHtml = `<title>Shopify Export — Kelston House (ID: 249)</title><a href="${LINK}">Download CSV</a>`;
 const stockFeed = [
@@ -102,10 +102,11 @@ axios.post = async (url, body) => {
 
 // ── Image Sync stubbed (photo logic has its own tests) ──
 const imageSync = require('../routes/imagesync');
+const realPhotoPlan = imageSync.helpers.importPhotoPlan;
 imageSync._getFeed = async () => ({ byId: new Map([['642060', {}], ['1282233', {}]]) });
 let onApply = async () => {};
-const applied = [];
-imageSync.helpers.importPhotoPlan = async ({ draft }) => ({ plan: { ok: true, proposed: [{ src: 'https://cdn.example/a.jpg', alt: draft.options[0].values[0] }], groups: [] }, fromExport: [], feedSource: 'JSON feed' });
+const applied = [], planCalls = [];
+imageSync.helpers.importPhotoPlan = async ({ draft, extraRecords }) => (planCalls.push({ handle: draft.handle, extra: extraRecords.size }), null) || ({ plan: { ok: true, proposed: [{ src: 'https://cdn.example/a.jpg', alt: draft.options[0].values[0] }], groups: [] }, fromExport: [], feedSource: 'JSON feed' });
 imageSync.helpers.importPhotoApply = async ({ productId }) => { applied.push(productId); await onApply(productId); return { state: 'done', counts: { upload: 3 }, fromExport: [] }; };
 
 const route = require('../routes/brandimport');
@@ -211,6 +212,21 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       const bed = evs.find(e => e.type === 'product' && /bed/.test(e.handle));
       assert.strictEqual(bed.preview.status, 'DRAFT');
       assert.deepStrictEqual(bed.preview.variants.map(v => v.quantity), [4, 0, 5], 'stock as-is; IN STOCK with 0 on hand → 5');
+    });
+    await t('CFS photo feed down → the export file\'s photos are used instead (not an error)', async () => {
+      const keep = imageSync._getFeed;
+      imageSync._getFeed = async () => { throw new Error('CFS image feed unavailable — JSON: 404; CSV: 403'); };
+      planCalls.length = 0;
+      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: true });
+      imageSync._getFeed = keep;
+      assert.strictEqual(last.counts.wouldCreate, 2, JSON.stringify(last.counts));
+      assert(planCalls.every(c => c.extra > 0), 'export photos passed for every product');
+      // the real Image Sync helper carries on with the export photos when its own feed fails
+      const r = await realPhotoPlan({ draft: { handle: 'x', title: 'X', options: [{ name: 'Color', values: ['White'] }], variants: [{ sku: 'UD-1', title: 'White', selectedOptions: [{ name: 'Color', value: 'White' }] }] },
+        extraRecords: new Map([['1', { iProductId: '1', vSKU: 'UD-1', mainImage: 'https://images.example/1.jpg', galleryCount: 0, galleryImages: [], fromExport: true }]]), check: () => {} });
+      assert(/export file/.test(r.feedSource), r.feedSource);
+      assert.deepStrictEqual(r.fromExport, ['1']);
+      await assert.rejects(realPhotoPlan({ draft: { handle: 'y', title: 'Y', options: [], variants: [] }, extraRecords: new Map() }), /unavailable/);
     });
     await t('re-check right before create: product added to the store meanwhile is skipped, never made twice', async () => {
       const bed = plan.rows.find(r => /bed/.test(r.handle));

@@ -562,8 +562,10 @@ function photoDraft(s, p) {
   };
 }
 async function missingFromFeed(p) {
-  const feed = await imageSync._getFeed();
   const ids = [...new Set(p.variants.map(v => B.parseSku(v.sku)?.cfsId).filter(Boolean))];
+  let feed;
+  try { feed = await imageSync._getFeed(); }
+  catch (_) { return ids; }   // CFS photo feed down → every product uses the export file's photos
   return ids.filter(id => !feed.byId.has(id));
 }
 function manualCollectionIds(s, p) {

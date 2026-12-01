@@ -5,7 +5,7 @@ const path = require('path');
 const { parse } = require('csv-parse/sync');
 const B = require('../utils/brandImport');
 
-const rows = parse(fs.readFileSync(path.join(__dirname, 'fixtures/brand-import-kelston.csv'), 'utf8'),
+const rows = parse(fs.readFileSync(path.join(__dirname, 'fixtures/brand-import-kelston.txt'), 'utf8'),
   { columns: true, bom: true, skip_empty_lines: true, relax_column_count: true, relax_quotes: true });
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log(`  ✓ ${name}`); };
