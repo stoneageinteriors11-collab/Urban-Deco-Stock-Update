@@ -360,6 +360,18 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       const dl = await (await fetch(P(`/runs/${prodRun}/download`))).json();
       assert.strictEqual(dl.type, 'ud-brand-import-run');
     });
+    await t('lost run files are rebuilt from Shopify (server restart) and undo still works', async () => {
+      const dir = path.join(__dirname, '../uploads/brand-import/runs');
+      fs.unlinkSync(path.join(dir, prodRun + '.json')); fs.unlinkSync(path.join(dir, colRun + '.json'));
+      const rb = await post('/runs/rebuild', { brandId: 249 });
+      assert.strictEqual(rb.status, 200, JSON.stringify(rb.body));
+      assert.strictEqual(rb.body.rebuilt, 2);
+      const r = await (await fetch(P('/runs'))).json();
+      assert(r.runs.some(x => x.id === prodRun && x.kind === 'products' && x.entries === 2));
+      assert(r.runs.some(x => x.id === colRun && x.kind === 'collections' && x.entries === 1));
+      const again = await post('/runs/rebuild', { brandId: 249 });
+      assert.strictEqual(again.body.rebuilt + again.body.added, 0, 'second rebuild adds nothing');
+    });
     await t('undo products: preview first, then deletes only what that run made', async () => {
       let { evs } = await sse('/undo', { runId: prodRun, dryRun: true });
       assert(evs.filter(e => e.type === 'item').every(e => e.status === 'dry_run'));

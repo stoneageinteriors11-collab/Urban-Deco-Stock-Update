@@ -1021,6 +1021,42 @@ router.get('/runs/:id/csv', (req, res) => {
   const cols = [...new Set(r.log.flatMap(x => Object.keys(x)))];
   res.send('﻿' + B.toCsv(r.log, cols));
 });
+// Rebuild lost run records (Render wipes the disk) from the import marker every product / collection
+// carries in Shopify: { runId, … }. Only "created" runs can be rebuilt — that is what Undo deletes.
+router.post('/runs/rebuild', async (req, res) => {
+  try {
+    const b = brands.getBrand(req.body?.brandId);
+    if (!b) throw new Error('Find the brand first');
+    const client = graphqlClient();
+    const found = new Map();   // runId → run
+    const runFor = (runId, kind, at) => {
+      if (!safeId(runId)) return null;
+      if (!found.has(runId)) found.set(runId, { type: 'ud-brand-import-run', version: 1, id: runId, kind, createdAt: at || new Date().toISOString(),
+        store: process.env.SHOPIFY_STORE, brandId: b.id, vendor: b.vendor, entries: [], log: [], rebuilt: true });
+      const run = found.get(runId);
+      if (at && at < run.createdAt) run.createdAt = at;
+      return run;
+    };
+    for (const p of await importedProducts(client, b.vendor)) {
+      const run = runFor(p.runId, 'products', p.record?.at);
+      if (run) run.entries.push({ type: 'product', productId: p.id, handle: p.handle, title: p.title });
+    }
+    for (const c of await storeCollections(client)) {
+      if (!c.record || c.record.vendor !== b.vendor) continue;
+      const run = runFor(c.record.runId, 'collections', c.record.at);
+      if (run) run.entries.push({ type: 'collection', collectionId: c.id, title: c.title, handle: c.handle, kind: c.record.kind, key: c.record.key });
+    }
+    let rebuilt = 0, added = 0;
+    for (const run of found.values()) {
+      const cur = loadRunRecord(run.id);
+      if (!cur) { saveRunRecord(run); rebuilt++; added += run.entries.length; continue; }
+      const have = new Set(cur.entries.map(e => e.productId || e.collectionId));
+      const extra = run.entries.filter(e => !have.has(e.productId || e.collectionId));
+      if (extra.length) { cur.entries.push(...extra); saveRunRecord(cur); added += extra.length; }
+    }
+    res.json({ ok: true, runs: found.size, rebuilt, added });
+  } catch (e) { logRunError('brand import: rebuild runs', {}, e); res.status(400).json({ error: e.message }); }
+});
 router.post('/runs/upload', express.json({ limit: '20mb' }), (req, res) => {
   try {
     const r = req.body;

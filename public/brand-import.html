@@ -197,6 +197,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <h3 style="margin-top:16px;font-size:14px">Collections created by imports</h3>
     <div class="row" style="margin-top:6px">
       <button class="btn secondary" onclick="loadCreatedCollections()">↻ Load</button>
+      <label class="chk"><input type="checkbox" id="pubAll" onchange="document.querySelectorAll('.pubSel').forEach(c=>c.checked=this.checked)"> Select all</label>
       <label class="chk"><input type="checkbox" id="pubDry" checked> Dry run</label>
       <button class="btn" onclick="runPublish()">Publish selected collections</button>
     </div>
@@ -208,7 +209,8 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
   <!-- 6. Runs & undo -->
   <div class="card">
     <div class="card-title"><span class="num">6</span> Runs, logs &amp; undo</div>
-    <p class="help">Every live run is saved here and can be downloaded. Keep the download: the server forgets files when it restarts. Upload it again to undo later.
+    <p class="help">Every live run is saved here and can be downloaded. If the server restarted and a "Products created" or "Collections created" run is missing, <b>Load runs</b> rebuilds it from Shopify for the brand you picked in step 1 (every product and collection the import made is marked with its run).
+      Set-to-Active and publish runs can't be rebuilt — keep their download, or upload it again to undo later.
       Undo only touches what that run made or changed.</p>
     <div class="row">
       <button class="btn secondary" onclick="loadRuns()">↻ Load runs</button>
@@ -274,6 +276,7 @@ async function findBrand() {
 }
 async function loadBrand(id, info) {
   brandId = id; $('brandChoices').innerHTML = '';
+  $('c5').classList.remove('off');   // step 5 reads straight from Shopify — usable while the export loads (or if it fails)
   setStatus('brandStatus', `Brand ${info ? info.vendor + ' ' : ''}(CFS ID ${id}) — getting the export from CFS…`);
   $('loadBar').classList.remove('hidden'); $('findBtn').disabled = true;
   try {
@@ -617,6 +620,7 @@ async function loadCreatedCollections() {
   setStatus('pubStatus', 'Loading…');
   try {
     const r = await fetch(`${API}/created-collections?brandId=${id || ''}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    $('pubAll').checked = false;
     $('pubRows').innerHTML = j.collections.map(c => `<tr><td><input type="checkbox" class="pubSel" value="${esc(c.id)}"></td><td><a target="_blank" href="${esc(c.adminUrl)}">${esc(c.title)}</a></td><td class="small">${esc(c.kind)}${c.smart ? ' (smart)' : ''}</td></tr>`).join('') || '<tr><td class="muted">None yet</td></tr>';
     setStatus('pubStatus', `${j.collections.length} collection(s) created by imports`);
   } catch (e) { setStatus('pubStatus', e.message, 'err'); }
@@ -640,6 +644,13 @@ async function runPublish() {
 const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published' };
 async function loadRuns() {
   try {
+    if (brandId) {
+      setStatus('runStatus', 'Looking in Shopify for runs the server has forgotten…');
+      try {
+        const rb = await post(`${API}/runs/rebuild`, { brandId });
+        setStatus('runStatus', rb.rebuilt || rb.added ? `Rebuilt ${rb.rebuilt} run(s) from Shopify (${rb.added} item(s)) — Undo works for them again` : 'All runs for this brand are on the server', 'ok');
+      } catch (e) { setStatus('runStatus', `Could not rebuild runs from Shopify: ${e.message}`, 'err'); }
+    }
     const j = await (await fetch(`${API}/runs`)).json();
     $('runRows').innerHTML = j.runs.map(r => `<tr><td>${esc(r.createdAt.replace('T', ' ').slice(0, 16))}</td><td>${esc(KIND[r.kind] || r.kind)}</td><td>${esc(r.vendor)}</td>
       <td>${r.entries} item(s)${r.undone ? `, ${r.undone} undone` : ''}${r.stopped ? ' (stopped)' : ''}</td>
