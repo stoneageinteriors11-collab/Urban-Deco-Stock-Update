@@ -199,6 +199,30 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.deepStrictEqual(r.body.row.colours, ['Antique White']); assert.strictEqual(r.body.row.title, 'Solana 5 Drawer Wide Chest');
       await post('/plan/edit', { sessionId, handle: chest.handle, colours: { Color: '' }, title: '' });   // back to the file's values
     });
+    await t('Finish + Style product: "Needs checking", unticked, styles from the CFS feed, staff can change them', async () => {
+      const s = route._sessions.get(sessionId);
+      const chest = s.products.find(p => /chest/.test(p.handle));
+      const mkv = (sku, value, price) => ({ ...chest.variants[0], sku, values: [value], price });
+      const p = { ...chest, handle: 'volare-test', title: 'Volare Test Sideboard', optionNames: ['Color'],
+        variants: [mkv('UD-1280681', 'Grey', '1308.99'), mkv('UD-166480-17228105', 'Default', '1308.99'), mkv('UD-166480-17228106', 'Default', '207.89')] };
+      s.products.push(p);
+      const keepStyles = s.plan.stock.styles;
+      s.plan.stock.styles = new Map([['UD-166480-17228105', 'Buffet Sideboard Only'], ['UD-166480-17228106', 'Mirror Only']]);
+      try {
+        let r = await post('/plan/edit', { sessionId, handle: p.handle, colours: { Color: 'Walnut' } });
+        assert.strictEqual(r.body.row.status, 'needs-check', JSON.stringify(r.body.row.errors));
+        assert.strictEqual(r.body.row.include, false, 'unticked by default');
+        assert.deepStrictEqual(r.body.row.layout.map(x => `${x.finish}/${x.style}`), ['Grey/Buffet Sideboard Only', 'Walnut/Buffet Sideboard Only', 'Walnut/Mirror Only']);
+        r = await post('/plan/edit', { sessionId, handle: p.handle, styles: { 'UD-1280681': 'Sideboard' } });
+        assert.strictEqual(r.body.row.layout[0].style, 'Sideboard'); assert.strictEqual(r.body.row.layout[0].source, 'typed by staff');
+        assert.deepStrictEqual(r.body.row.errors, []);
+        r = await post('/plan/edit', { sessionId, handle: p.handle, finishes: { 'UD-1280681': 'Venetian Grey' } });
+        assert.strictEqual(r.body.row.layout[0].finish, 'Venetian Grey');
+      } finally {
+        s.products.splice(s.products.indexOf(p), 1); delete s.edits[p.handle]; s.plan.stock.styles = keepStyles;
+        s.plan.fixes = require('../utils/brandImport').fixDefaults(s.products, { cfsName: sku => s.plan.stock?.names.get(sku) || null, edits: s.edits });
+      }
+    });
     let colRun;
     await t('collections: dry run changes nothing; live creates the range (smart, tag = the brand range) unpublished with a run record', async () => {
       const key = plan.collections.find(c => c.kind === 'range').key;

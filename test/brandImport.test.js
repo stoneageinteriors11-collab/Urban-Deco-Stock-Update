@@ -129,6 +129,36 @@ t('repeated option values: the error says how many variants share which value', 
   assert(e && new RegExp(`${bed.variants.length} variants would all be "Same`).test(e) && /different value/.test(e), e);
 });
 
+t('Finish + Style: one colour sold in several CFS styles is split into two options', () => {
+  const mkv = (sku, value, price) => ({ ...bed.variants[0], sku, values: [value], price, compareAt: '' });
+  const p = { ...bed, handle: 'volare', title: 'Volare Italian Venetian Grey Sideboard', optionNames: ['Color'],
+    variants: [mkv('UD-1280681', 'Grey', '1308.99'), mkv('UD-166480-17228105', 'Default', '1308.99'), mkv('UD-166480-17228106', 'Default', '207.89'), mkv('UD-166480-17228107', 'Default', '1516.89')] };
+  const fix = { renames: { 0: { from: 'Default', to: 'Walnut Buffet', source: 'cfs-name', confidence: 'medium' } }, needs: [] };
+  const names = { 'UD-166480-17228105': 'Buffet Sideboard Only', 'UD-166480-17228106': 'Mirror Only', 'UD-166480-17228107': 'Buffet Sideboard with Mirror' };
+  const styleOf = sku => names[sku] || null;
+  assert(B.checkProduct(p, { fix }).errors.some(e => /^Repeated/.test(e)), 'clashes as it is');
+  const L = B.styleLayout(p, fix, { styleOf });
+  assert.deepStrictEqual(L.optionNames, ['Finish', 'Style']);
+  assert.deepStrictEqual(L.values, [['Grey', 'Buffet Sideboard Only'], ['Walnut', 'Buffet Sideboard Only'], ['Walnut', 'Mirror Only'], ['Walnut', 'Buffet Sideboard with Mirror']]);
+  assert.strictEqual(L.rows[0].source, 'same price');
+  const pp = B.applyLayout(p, L);
+  assert.deepStrictEqual(B.checkProduct(pp, {}).errors.filter(e => /Repeated|Needs a colour/.test(e)), []);
+  const input = B.productSetInput(pp, { fix: null, metafields: [], currency: 'GBP', vendor: 'Modum' });
+  assert.deepStrictEqual(input.productOptions.map(o => o.name), ['Finish', 'Style']);
+  assert.strictEqual(input.variants.length, 4);
+  assert.deepStrictEqual(B.styleLayout(p, fix, { styleOf, styleEdits: { 'UD-1280681': 'Sideboard' } }).values[0], ['Grey', 'Sideboard'], 'staff edit wins');
+  assert.deepStrictEqual(B.styleLayout(p, fix).values.slice(1).map(v => v[1]), ['Style 1', 'Style 2', 'Style 3'], 'no names in the feed → placeholders');
+  assert.strictEqual(B.styleLayout(p, fix, { styleOf: () => 'Same' }), null, 'same style twice → stays an error');
+  assert.strictEqual(B.styleLayout({ ...p, variants: p.variants.map(v => ({ ...v, price: '100' })) }, fix), null, 'no names + same prices → stays an error');
+  assert.strictEqual(B.styleLayout({ ...p, optionNames: ['Color', 'Size'], variants: p.variants.map(v => ({ ...v, values: [v.values[0], 'One'] })) }, fix, { styleOf }), null, 'already two options');
+  assert.strictEqual(B.styleLayout(bed, undefined, { styleOf }), null, 'normal product untouched');
+  // own colour "Grey" + CFS finish name "Venetian Grey" → Venetian Grey; staff can change any finish
+  const vg = { ...p, metafields: { ...p.metafields, 'custom.iproductid': '1280681', 'custom.finish': 'Venetian Grey' } };
+  const L2 = B.styleLayout(vg, fix, { styleOf });
+  assert.deepStrictEqual(L2.values[0], ['Venetian Grey', 'Buffet Sideboard Only']); assert.strictEqual(L2.rows[0].finishFrom, 'CFS finish name');
+  assert.deepStrictEqual(B.styleLayout(vg, fix, { styleOf, finishEdits: { 'UD-166480-17228106': 'Dark Walnut' } }).values[2], ['Dark Walnut', 'Mirror Only']);
+});
+
 // ── Collections ──
 t('collections: range smart (tag = brand range), brand-category smart (tag + vendor), existing found', () => {
   const store = [{ id: 'gid://shopify/Collection/1', title: 'Beds', handle: 'beds', smart: true, tags: ['Beds'], vendors: [] }];

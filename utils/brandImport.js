@@ -522,6 +522,68 @@ function fixedValues(p, fix) {
   return p.variants.map(v => v.values.map((val, i) => (fix?.renames[i] && val === fix.renames[i].from ? fix.renames[i].to : val)));
 }
 
+// ── Finish + Style ───────────────────────────────────────────────────────────
+// CFS sells one colour in several styles (Volare: Walnut → "Buffet Sideboard Only" / "Mirror Only" / …),
+// but the file squashes them into one colour option, so several variants end up with the same colour.
+// Only for products with ONE option whose repeated variants are really different CFS styles.
+const STYLE_OPTIONS = ['Finish', 'Style'];
+/** → null (not this pattern) or { optionNames, values: [[finish, style]…], rows: [{ sku, fileValue, fixedColour, finish, style, source }] } */
+function styleLayout(p, fix, { styleOf = () => null, styleEdits = {}, finishEdits = {} } = {}) {
+  if (p.optionNames.length !== 1 || p.variants.length < 2) return null;
+  const colours = fixedValues(p, fix).map(v => v[0] || '');
+  const count = new Map();
+  colours.forEach(c => count.set(lc(c), (count.get(lc(c)) || 0) + 1));
+  const groups = new Map();   // colour → indexes of the variants sharing it
+  colours.forEach((c, i) => { if (count.get(lc(c)) > 1) { if (!groups.has(lc(c))) groups.set(lc(c), []); groups.get(lc(c)).push(i); } });
+  if (!groups.size) return null;
+  const style = [], source = [];
+  for (const idx of groups.values()) {
+    const fromFeed = idx.map(i => t(styleOf(p.variants[i].sku)));
+    const named = fromFeed.filter(Boolean);
+    if (new Set(named.map(lc)).size !== named.length) return null;   // same style twice → real duplicates, not styles
+    if (!named.length && new Set(idx.map(i => Number(p.variants[i].price))).size < idx.length) return null;   // no names and same prices
+    idx.forEach((i, k) => { style[i] = fromFeed[k] || `Style ${k + 1}`; source[i] = fromFeed[k] ? 'CFS' : 'placeholder'; });
+  }
+  // variants with their own colour (Venetian Grey): their CFS style, else the style with the same price, else the first style
+  const grouped = [...groups.values()].flat();
+  p.variants.forEach((v, i) => {
+    if (style[i]) return;
+    const own = t(styleOf(v.sku));
+    const same = grouped.find(j => Number(p.variants[j].price) === Number(v.price));
+    style[i] = own || style[same !== undefined ? same : grouped[0]];
+    source[i] = own ? 'CFS' : same !== undefined ? 'same price' : 'first style';
+  });
+  p.variants.forEach((v, i) => { const e = t(styleEdits[v.sku]); if (e) { style[i] = e; source[i] = 'typed by staff'; } });
+  // "Walnut Buffet" (from the CFS product name) → "Walnut": drop words that are part of that colour's style names
+  const finishFrom = [];
+  const own = ownCfsId(p), cfsFinish = t(p.metafields?.['custom.finish']);
+  const finish = colours.map((c, i) => {
+    const e = t(finishEdits[p.variants[i].sku]);
+    if (e) { finishFrom[i] = 'typed by staff'; return e; }
+    const r = fix?.renames?.[0];
+    if (!groups.has(lc(c))) {
+      // the product's own colour: "Grey" in the file, "Venetian Grey" as the CFS finish name → use the finish name
+      if (parseSku(p.variants[i].sku)?.cfsId === own && cfsFinish && lc(cfsFinish) !== lc(c)
+        && new RegExp(`\\b${lc(c).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lc(cfsFinish))) { finishFrom[i] = 'CFS finish name'; return cfsFinish; }
+      return c;
+    }
+    if (!r || p.variants[i].values[0] !== r.from || r.source === 'typed by staff') return c;
+    const words = new Set(groups.get(lc(c)).flatMap(j => lc(style[j]).split(/\s+/)));
+    return c.split(/\s+/).filter(w => !words.has(lc(w))).join(' ') || c;
+  });
+  return {
+    optionNames: STYLE_OPTIONS,
+    values: finish.map((f, i) => [f, style[i]]),
+    rows: p.variants.map((v, i) => ({ sku: v.sku, fileValue: v.values[0], fixedColour: colours[i], finish: finish[i], finishFrom: finishFrom[i] || '',
+      style: style[i], source: source[i] })),
+  };
+}
+/** The product as it will be created: two options, values already final (use with fix = null) */
+function applyLayout(p, layout) {
+  return { ...p, optionNames: layout.optionNames,
+    variants: p.variants.map((v, i) => ({ ...v, values: layout.values[i], fileColour: layout.rows[i].fileValue, fixedColour: layout.rows[i].fixedColour })) };
+}
+
 // ── Checks ───────────────────────────────────────────────────────────────────
 const isUrl = s => /^https?:\/\/[^\s]+$/i.test(String(s || ''));
 /** Problems that stop a product (errors) and things to look at (warnings) */
@@ -634,7 +696,8 @@ function exportPhotoRecords(p, fix, missingIds) {
     if (vIdx < 0) continue;
     const rawColour = p.variants[vIdx].values[colourIdx] || '';
     const colour = vals[vIdx][colourIdx] || '';
-    const want = new Set([rawColour, colour].map(x => x.toLowerCase()));
+    const v0 = p.variants[vIdx];   // Finish + Style products keep the file's colour so the export photos still match
+    const want = new Set([rawColour, colour, v0.fileColour, v0.fixedColour].filter(Boolean).map(x => x.toLowerCase()));
     if (id === own) want.add('default');
     let photos = p.images.filter(im => want.has(String(im.alt || '').toLowerCase())).map(im => im.src);
     if (!photos.length && p.variants[vIdx].variantImage) photos = [p.variants[vIdx].variantImage];
@@ -656,7 +719,7 @@ module.exports = {
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
   isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
-  convertMetafield, productMetafields, checkBarcode,
+  convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,
   COMPARE_AT_KEY, IMPORT_MF, productSetInput, exportPhotoRecords, toCsv, categoryFor,
 };

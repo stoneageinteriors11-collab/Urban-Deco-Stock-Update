@@ -365,15 +365,26 @@ router.post('/brand', async (req, res) => {
 async function brandStock(brand) {
   const feed = await brands.fetchBrandFeed(brand.id);
   const stock = brands.buildBrandStock(feed, { ...brand, rule: brand.rule || 'as-is' });
-  const names = new Map();
+  const names = new Map(), styles = new Map();
   for (const p of feed) {
     names.set(`UD-${p.productId}`, p.productName || '');
-    for (const v of (Array.isArray(p.variants) ? p.variants : [])) names.set(`UD-${p.productId}-${v.variantId}`, p.productName || '');
+    for (const v of (Array.isArray(p.variants) ? p.variants : [])) {
+      names.set(`UD-${p.productId}-${v.variantId}`, p.productName || '');
+      if (v.variantOption) styles.set(`UD-${p.productId}-${v.variantId}`, String(v.variantOption).trim());   // "Mirror Only"
+    }
   }
-  return { stock, names, count: feed.length };
+  return { stock, names, styles, count: feed.length };
 }
-function rowFor(s, p, ctx) {
-  const fix = ctx.fixes.get(p.handle);
+/** The product as it will be created: Finish + Style split when the file squashed CFS styles into one colour */
+function shapeFor(s, p, plan = s.plan) {
+  const fix = plan.fixes.get(p.handle);
+  const layout = B.styleLayout(p, fix, { styleOf: sku => plan.stock?.styles?.get(sku) || null, styleEdits: (s.styleEdits || {})[p.handle] || {}, finishEdits: (s.finishEdits || {})[p.handle] || {} });
+  return layout ? { p: B.applyLayout(p, layout), fix: null, layout } : { p, fix, layout: null };
+}
+function rowFor(s, p0, ctx) {
+  const origFix = ctx.fixes.get(p0.handle);
+  const shaped = shapeFor(s, p0, ctx);
+  const p = shaped.p, fix = shaped.fix;
   const category = B.categoryFor(p.type, B.categoryOrder(p));
   const chk = B.checkProduct(p, { fix, category, existsHandles: ctx.exists.handles, existsSkus: new Set(ctx.exists.skus.keys()) });
   const mf = B.productMetafields(p, ctx.defs);
@@ -388,7 +399,11 @@ function rowFor(s, p, ctx) {
   for (const r of Object.values(fix?.renames || {})) if (r.confidence === 'low' || r.confidence === 'medium') chk.warnings.push(`Colour "${r.from}" → "${r.to}" (from ${r.source}) — please check`);
   const dupHit = chk.errors.find(e => /^Already in the store/.test(e));
   const needs = chk.errors.some(e => /^Needs a colour/.test(e));
-  const status = dupHit ? 'in-store' : needs && chk.errors.length === 1 ? 'needs-colour' : chk.errors.length ? 'error' : 'ready';
+  let status = dupHit ? 'in-store' : needs && chk.errors.length === 1 ? 'needs-colour' : chk.errors.length ? 'error' : 'ready';
+  if (shaped.layout && status === 'ready') {
+    status = 'needs-check';   // unticked until staff have looked at the Finish + Style split
+    chk.warnings.unshift('Made into two options, Finish + Style, from the CFS styles — check the variant list, then tick it to create');
+  }
   // Where the product will be: existing smart collections it joins by its tags / title (real store rules),
   // plus the brand collections this import creates (ranges, brand + category)
   const tags = B.tagsFor(p, { storeTags: ctx.storeTags });
@@ -403,17 +418,20 @@ function rowFor(s, p, ctx) {
   vals.forEach(vs => valueCount.set(vs.join(' / '), (valueCount.get(vs.join(' / ')) || 0) + 1));
   const variantRows = p.variants.map((v, i) => {
     const cfsId = String(B.parseSku(v.sku)?.cfsId || '');
-    return { sku: v.sku, fileValue: v.values.join(' / '), value: vals[i].join(' / '), price: v.price, cfsId,
+    return { sku: v.sku, fileValue: p0.variants[i].values.join(' / '), value: vals[i].join(' / '), price: v.price, cfsId,
       otherProduct: !!(cfsId && ownId && cfsId !== ownId), cfsName: ctx.stock?.names.get(v.sku) || '', repeated: valueCount.get(vals[i].join(' / ')) > 1 };
   });
   if (noHome) chk.warnings.push(`Not in any existing category collection${homes.room.length ? ` (only ${homes.room.join(', ')})` : ''} — tick a NEW collection for it in step 3 if needed`);
   return {
     handle: p.handle, title: s.titles[p.handle] || p.title, fileTitle: p.title, status, errors: chk.errors, warnings: chk.warnings,
-    colours: [...new Set(vals.map(v => v[ci]))], options: p.optionNames, variants: p.variants.length,
+    colours: [...new Set(vals.map(v => v[ci]))], options: p0.optionNames, variants: p.variants.length,
     priceMin: prices.length ? Math.min(...prices) : null, priceMax: prices.length ? Math.max(...prices) : null,
     photosInFile: p.images.length, type: p.type, category: category?.name || '', categoryFrom: category?.from || '',
     cfsCategories: B.categoryGroups(p).main, range: p.range, collections, homes: homes.category, noHome, tags, variantRows, ownCfsId: ownId,
-    renames: fix?.renames || {}, needs: fix?.needs || [], ownSkus: B.ownSkus(p),
+    renames: shaped.layout   // show the finish the product will really get ("Walnut", not "Walnut Buffet")
+      ? Object.fromEntries(Object.entries(origFix?.renames || {}).map(([k, r]) => [k, { ...r, to: (shaped.layout.rows.find(x => x.fileValue === r.from) || {}).finish || r.to }]))
+      : origFix?.renames || {},
+    needs: origFix?.needs || [], ownSkus: B.ownSkus(p), layout: shaped.layout ? shaped.layout.rows : null,
     include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready',
   };
 }
@@ -479,6 +497,16 @@ router.post('/plan/edit', (req, res) => {
     if (req.body.colours && typeof req.body.colours === 'object') {
       s.edits[p.handle] = { ...(s.edits[p.handle] || {}) };
       for (const [opt, val] of Object.entries(req.body.colours)) { const v = String(val || '').trim(); if (v) s.edits[p.handle][opt] = v; else delete s.edits[p.handle][opt]; }
+    }
+    if (req.body.styles && typeof req.body.styles === 'object') {
+      s.styleEdits = s.styleEdits || {};
+      s.styleEdits[p.handle] = { ...(s.styleEdits[p.handle] || {}) };
+      for (const [sku, val] of Object.entries(req.body.styles)) { const v = String(val || '').trim(); if (v) s.styleEdits[p.handle][sku] = v; else delete s.styleEdits[p.handle][sku]; }
+    }
+    if (req.body.finishes && typeof req.body.finishes === 'object') {
+      s.finishEdits = s.finishEdits || {};
+      s.finishEdits[p.handle] = { ...(s.finishEdits[p.handle] || {}) };
+      for (const [sku, val] of Object.entries(req.body.finishes)) { const v = String(val || '').trim(); if (v) s.finishEdits[p.handle][sku] = v; else delete s.finishEdits[p.handle][sku]; }
     }
     if (typeof req.body.include === 'boolean') s.include[p.handle] = req.body.include;
     if (s.plan) {
@@ -587,8 +615,7 @@ router.post('/collections', async (req, res) => {
 });
 
 // ── Create products ──────────────────────────────────────────────────────────
-function photoDraft(s, p) {
-  const fix = s.plan.fixes.get(p.handle);
+function photoDraft(s, p, fix = s.plan.fixes.get(p.handle)) {
   const vals = B.fixedValues(p, fix);
   const order = B.orderVariants(p).map(v => p.variants.indexOf(v));
   return {
@@ -654,12 +681,12 @@ router.post('/create', async (req, res) => {
       if (stopRequests.has(stopId)) { send({ type: 'status', message: 'Stopped — the product that was being made was finished first' }); run.stopped = true; break; }
       done++;
       at.handle = h;
-      const p = s.products.find(x => x.handle === h);
+      const { p, fix: shapedFix } = shapeFor(s, s.products.find(x => x.handle === h));
       const row = s.plan.rows.find(r => r.handle === h);
       const line = { handle: h, title: s.titles[h] || p.title };
       try {
         if (row.errors.length) throw Object.assign(new Error(row.errors.join(' | ')), { skip: true });
-        const fix = s.plan.fixes.get(h);
+        const fix = shapedFix;
         const category = B.categoryFor(p.type, B.categoryOrder(p));
         const mf = B.productMetafields(p, s.plan.defs);
         const stock = s.plan.stock ? B.stockFor(p, s.plan.stock.stock) : null;
@@ -667,7 +694,7 @@ router.post('/create', async (req, res) => {
         const missing = await missingFromFeed(p);
         const extra = B.exportPhotoRecords(p, fix, missing);
         if (dryRun) {
-          const photo = await imageSync.helpers.importPhotoPlan({ draft: photoDraft(s, p), extraRecords: extra, skipWhiteBg, skipNonSquare });
+          const photo = await imageSync.helpers.importPhotoPlan({ draft: photoDraft(s, p, fix), extraRecords: extra, skipWhiteBg, skipNonSquare });
           const pl = photo.plan;
           const photos = (pl.proposed || []).filter(o => o.src);
           line.photos = photos.map(o => ({ src: o.src, alt: o.alt, group: o.group, role: o.role }));
@@ -757,7 +784,7 @@ router.post('/retry-photos', async (req, res) => {
       if (!pr.product?.importRecord) { send({ type: 'product', done: i, total: ids.length, productId: id, status: 'skipped', message: 'Not a product created by Import new brand' }); continue; }
       let extra = new Map();
       const p = s?.products.find(x => x.handle === pr.product.handle);
-      if (p && s.plan) extra = B.exportPhotoRecords(p, s.plan.fixes.get(p.handle), await missingFromFeed(p));
+      if (p && s.plan) { const sh = shapeFor(s, p); extra = B.exportPhotoRecords(sh.p, sh.fix, await missingFromFeed(p)); }
       try {
         const r = await imageSync.helpers.importPhotoApply({ client, productId: id, extraRecords: extra,
           skipWhiteBg: req.body?.skipWhiteBg === true, skipNonSquare: req.body?.skipNonSquare === true });

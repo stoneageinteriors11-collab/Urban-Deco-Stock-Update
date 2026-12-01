@@ -65,6 +65,9 @@
   a { color: var(--accent-hover); } a:hover { color: #fff; }
   details summary { cursor: pointer; color: var(--accent-hover); font-size: 13px; margin: 8px 0; }
 .explain{margin:8px 0;padding:10px 12px;border:1px solid rgba(239,68,68,.35);background:rgba(239,68,68,.08);border-radius:8px;font-size:13px;line-height:1.5}
+.explain.info{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.08)}
+.s-needs-check b{color:var(--warning)}.t-needs-check{background:rgba(245,158,11,.15);color:var(--warning)}
+table.vt input.styleIn,table.vt input.finishIn{width:200px;padding:3px 6px}
 .explain p{margin:4px 0}.explain ul{margin:4px 0 4px 18px;padding:0}.explain li{margin:3px 0}
 table.vt{margin:8px 0;border-collapse:collapse;width:auto}table.vt th,table.vt td{padding:3px 10px;text-align:left}
 table.vt tr.rep td{background:rgba(239,68,68,.12)}
@@ -336,7 +339,7 @@ function gotPlan(p) {
   renderStats(); renderRows(); renderCollections();
   ['c3', 'c4'].forEach(c => $(c).classList.remove('off'));
 }
-const STATUS_TEXT = { ready: 'Ready', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
+const STATUS_TEXT = { ready: 'Ready', 'needs-check': 'Needs checking', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
 function renderStats() {
   const c = plan.rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
   const homeless = plan.rows.filter(r => r.noHome).length;
@@ -352,7 +355,7 @@ function shownRows() {
 function renderRows() {
   const rows = shownRows();
   $('planRows').innerHTML = rows.slice(0, 600).map(r => `<tr class="click" onclick="showDetail('${esc(r.handle)}')">
-    <td onclick="event.stopPropagation()"><input type="checkbox" ${selected.has(r.handle) ? 'checked' : ''} ${r.status !== 'ready' ? 'disabled' : ''} onchange="toggleSel('${esc(r.handle)}', this.checked)"></td>
+    <td onclick="event.stopPropagation()"><input type="checkbox" ${selected.has(r.handle) ? 'checked' : ''} ${!['ready', 'needs-check'].includes(r.status) ? 'disabled' : ''} onchange="toggleSel('${esc(r.handle)}', this.checked)"></td>
     <td><b>${esc(r.title)}</b><div class="muted small">${esc(r.handle)}</div></td>
     <td><span class="tag t-${r.status}">${STATUS_TEXT[r.status] || r.status}</span>${r.warnings.length ? `<div class="warnl small">${r.warnings.length} to check</div>` : ''}</td>
     <td>${r.colours.map(esc).join(', ')}</td><td>${r.variants}</td>
@@ -384,8 +387,28 @@ function repeatedHelp(r) {
     <ul>${items}</ul>
     <p class="muted">Nothing has been created for this product, and it can't be ticked in step 4 until this is sorted.</p></div>`;
 }
+// Finish + Style products: why, what the app made of it, and where each style came from
+const STYLE_FROM = { CFS: '', 'same price': 'not on CFS — same price as that style, change it if needed', 'first style': 'not on CFS — first style used, change it if needed',
+  placeholder: 'no name in the CFS feed — please type it', 'typed by staff': 'typed by staff' };
+function styleHelp(r) {
+  if (!r.layout) return '';
+  const byFinish = {};
+  r.layout.forEach(v => (byFinish[v.finish] = byFinish[v.finish] || []).push(v));
+  const items = Object.entries(byFinish).map(([f, vs]) => `<li><b>${esc(f)}</b>: ${vs.map(v => `${esc(v.style)}${STYLE_FROM[v.source] ? ` <span class="muted">(${esc(STYLE_FROM[v.source])})</span>` : ''}`).join(', ')}</li>`).join('');
+  return `<div class="explain info"><b>Why this needs checking</b>
+    <p>On CFS this product has two choices, a finish and a style, but the file squashed them into one colour, so several variants would have had the same colour.
+    The app has split them into two options, <b>Finish</b> and <b>Style</b>, with the style names from the CFS stock feed:</p>
+    <ul>${items}</ul>
+    <p class="muted">Check the finishes and styles below (you can change any of them), press “Save finish / styles”, then tick the product to create it. It is not ticked until you do.</p></div>`;
+}
 function variantTable(r) {
   if (!(r.variantRows || []).length) return '';
+  if (r.layout) return `<table class="vt small"><thead><tr><th>SKU</th><th>In the file</th><th>Finish</th><th>Style</th><th>Price</th><th>CFS product</th></tr></thead><tbody>
+    ${r.variantRows.map((v, i) => { const l = r.layout[i]; return `<tr><td>${esc(v.sku)}</td><td>${esc(l.fileValue)}</td>
+      <td><input type="text" class="finishIn" data-sku="${esc(v.sku)}" data-orig="${esc(l.finish)}" value="${esc(l.finish)}">${l.finishFrom ? `<div class="muted">${esc(l.finishFrom === 'CFS finish name' ? `"${l.fileValue}" in the file, CFS finish name used` : l.finishFrom)}</div>` : ''}</td>
+      <td><input type="text" class="styleIn" data-sku="${esc(v.sku)}" data-orig="${esc(l.style)}" value="${esc(l.style)}"></td>
+      <td>${money(v.price)}</td><td>${esc(v.cfsId)}${v.otherProduct ? ' <span class="warnl">(another product)</span>' : ''}</td></tr>`; }).join('')}</tbody></table>
+    <div class="row"><button class="btn small" onclick="saveStyles('${esc(r.handle)}')">Save finish / styles</button></div>`;
   return `<table class="vt small"><thead><tr><th>SKU</th><th>In the file</th><th>Will be</th><th>Price</th><th>CFS product</th></tr></thead><tbody>
     ${r.variantRows.map(v => `<tr class="${v.repeated ? 'rep' : ''}"><td>${esc(v.sku)}</td><td>${esc(v.fileValue)}</td><td>${esc(v.value)}${v.repeated ? ' ⚠' : ''}</td>
       <td>${money(v.price)}</td><td>${esc(v.cfsId)}${v.otherProduct ? ' <span class="warnl">(another product)</span>' : ''}</td></tr>`).join('')}</tbody></table>`;
@@ -402,12 +425,21 @@ function showDetail(h) {
     <div class="row"><button class="btn small" onclick="saveEdit('${esc(h)}')">Save changes</button><button class="btn secondary small" onclick="$('detail').innerHTML=''">Close</button></div>
     ${r.errors.map(e => `<div class="errl small">✗ ${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warnl small">⚠ ${esc(w)}</div>`).join('')}
     <div class="small" style="margin-top:8px"><b>Category:</b> ${esc(r.category || '(none)')} <span class="muted">(from ${esc(r.categoryFrom || '-')})</span> · <b>Range:</b> ${esc(r.range || '-')}</div>
-    ${repeatedHelp(r)}${variantTable(r)}
+    ${repeatedHelp(r)}${styleHelp(r)}${variantTable(r)}
     <div class="small"><b>Will be in:</b> ${r.collections.map(esc).join(', ') || '<span class="warnl">no collection</span>'}</div>
     <div class="small"><b>Tags:</b> ${r.tags.map(esc).join(', ')}</div>
     <div class="small"><b>CFS categories:</b> ${r.cfsCategories.map(esc).join(', ')} · <b>Own SKUs:</b> ${r.ownSkus.map(esc).join(', ')}</div>
     <p class="muted small" style="margin-top:6px">Run step 4 as a dry run with this product ticked to see the variants, prices, stock and photos it would get.</p></div>`;
   $('detail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+async function saveStyles(h) {
+  const changed = sel => { const o = {}; document.querySelectorAll(sel).forEach(i => { const v = i.value.trim(); if (v !== i.dataset.orig || !v) o[i.dataset.sku] = v; }); return o; };
+  const styles = changed('.styleIn'), finishes = changed('.finishIn');
+  try {
+    const j = await post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, styles, finishes });
+    plan.rows = plan.rows.map(x => (x.handle === h ? j.row : x));
+    renderStats(); renderRows(); showDetail(h);
+  } catch (e) { alertBox(e.message); }
 }
 async function saveEdit(h) {
   const r = plan.rows.find(x => x.handle === h);
@@ -464,7 +496,7 @@ async function refreshPlan() { await runPlan(); }
 // ── 4. Create ──
 async function runCreate() {
   const n = Math.max(1, Number($('batch').value) || 25);
-  const handles = plan.rows.filter(r => selected.has(r.handle) && r.status === 'ready').map(r => r.handle).slice(0, n);
+  const handles = plan.rows.filter(r => selected.has(r.handle) && ['ready', 'needs-check'].includes(r.status)).map(r => r.handle).slice(0, n);
   if (!handles.length) return setStatus('createStatus', 'No Ready products ticked in step 2', 'err');
   const dryRun = $('createDry').checked;
   if (!dryRun && !confirm(`Create ${handles.length} product(s) as Draft in Shopify?`)) return;
