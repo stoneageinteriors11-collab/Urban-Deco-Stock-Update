@@ -119,7 +119,7 @@ const M_COLLECTION_CREATE = `mutation c($input: CollectionInput!) { collectionCr
 const M_COLLECTION_ADD = `mutation a($id: ID!, $productIds: [ID!]!) { collectionAddProducts(id: $id, productIds: $productIds) { userErrors { field message } } }`;
 const M_COLLECTION_DELETE = `mutation d($input: CollectionDeleteInput!) { collectionDelete(input: $input) { deletedCollectionId userErrors { field message } } }`;
 const M_MF_SET = `mutation m($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }`;
-const Q_PRODUCT_RECORD = `query p($id: ID!) { product(id: $id) { id handle title vendor status ${IMPORT_MF} } }`;
+const Q_PRODUCT_RECORD = `query p($id: ID!) { product(id: $id) { id handle title vendor status mediaCount { count } ${IMPORT_MF} } }`;
 const Q_VENDOR_PRODUCTS = `query p($q: String!, $after: String) { products(first: 100, after: $after, query: $q) { pageInfo { hasNextPage endCursor }
   nodes { id handle title vendor status createdAt totalInventory mediaCount { count } variantsCount { count } ${IMPORT_MF} } } }`;
 
@@ -791,10 +791,13 @@ router.post('/create', async (req, res) => {
     run = startRunRecord('products', s, { source: s.source, fileName: s.fileName, skipWhiteBg, skipNonSquare });
     const counts = { created: 0, wouldCreate: 0, skipped: 0, failed: 0, photoProblems: 0 };
     let done = 0;
-    for (const h of handles) {
-      if (stopRequests.has(stopId)) { send({ type: 'status', message: 'Stopped — the product that was being made was finished first' }); run.stopped = true; break; }
-      done++;
-      at.handle = h;
+    // Up to 5 products are made at the same time (photos are the slow part). Shopify's own rate limit is still respected (THROTTLED retry).
+    const queue = [...new Set(handles)];
+    const total = queue.length;
+    const claimed = new Set();   // SKUs of products started in this run, so two products can never race on the same SKU
+    const PARALLEL = Math.min(5, Math.max(1, parseInt(req.body?.parallel, 10) || 5));
+    const processOne = async h => {
+      const at = { brand: s.brand.vendor, handle: h };   // error log for this product
       const { p, fix: shapedFix } = shapeFor(s, s.products.find(x => x.handle === h));
       const row = s.plan.rows.find(r => r.handle === h);
       const line = { handle: h, title: s.titles[h] || p.title };
@@ -826,6 +829,9 @@ router.post('/create', async (req, res) => {
           counts.wouldCreate++;
         } else {
           // 1. re-check duplicates right before creating
+          const mine = B.ownSkus(p), taken = mine.filter(x => claimed.has(x));
+          if (taken.length) throw Object.assign(new Error(`Same SKU (${taken.join(', ')}) as another product in this batch — not created`), { skip: true });
+          mine.forEach(x => claimed.add(x));
           const ex = await existing(client, { handles: [h], skus: B.ownSkus(p) });
           if (ex.handles.has(h)) throw Object.assign(new Error('Already in the store (same handle) — not created'), { skip: true });
           const hit = B.ownSkus(p).filter(x => ex.skus.has(x));
@@ -870,8 +876,28 @@ router.post('/create', async (req, res) => {
       }
       run.log.push({ handle: line.handle, title: line.title, status: line.status, message: line.message, productId: line.productId || '', photoSource: line.photoSource || '' });
       if (!dryRun) saveRunRecord(run);
-      send({ type: 'product', done, total: handles.length, counts, ...line });
-    }
+      done++;
+      send({ type: 'product', done, total, counts, ...line });
+    };
+    try { await imageSync._getFeed(); } catch (_) { /* photo feed down → the export file's photos are used */ }   // load it once, not 5 times at the same moment
+    let stopNoted = false;
+    const worker = async () => {
+      for (;;) {
+        if (stopRequests.has(stopId)) {
+          if (!stopNoted) { stopNoted = true; run.stopped = true; send({ type: 'status', message: 'Stopped — the products that were being made were finished first' }); }
+          return;
+        }
+        const h = queue.shift();
+        if (h === undefined) return;
+        try { await processOne(h); }
+        catch (e) {
+          counts.failed++; done++;
+          logRunError('brand import: create', { brand: s.brand.vendor, handle: h }, e);
+          send({ type: 'product', done, total, counts, handle: h, title: s.titles[h] || h, status: 'error', message: e.message });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, total) }, worker));
     if (!dryRun && (run.entries.length || run.log.length)) saveRunRecord(run);
     send({ type: 'done', dryRun, counts, runId: !dryRun ? run.id : null, stopped: !!run.stopped });
   } catch (e) {
@@ -975,6 +1001,8 @@ router.post('/activate', async (req, res) => {
         line.handle = p.handle; line.title = p.title; run.vendor = run.vendor || p.vendor;
         if (!rec) throw Object.assign(new Error('Not created by Import new brand — left alone'), { skip: true });
         if (p.status !== 'DRAFT') throw Object.assign(new Error(`Already ${p.status.toLowerCase()}`), { skip: true });
+        // a product still being made has no photos yet — never put it live like that
+        if (p.mediaCount?.count === 0) throw Object.assign(new Error('No photos yet — left as Draft (it may still be being made; if it stays at 0 photos use "Retry photos")'), { skip: true });
         if (!rec.checked) { counts.notChecked++; line.warning = 'not ticked as checked'; }
         if (dryRun) { counts.would++; line.status = 'dry_run'; line.message = `Would set to Active${line.warning ? ' (not ticked as checked yet)' : ''}`; }
         else {
@@ -1071,7 +1099,7 @@ router.get('/runs/:id/csv', (req, res) => {
 // ── Collection order: keep each brand's collections together on the website's /collections page ──
 async function orderPlan(brandId, query = {}) {
   const b = brands.getBrand(brandId);
-  if (!b) throw new Error('Find the brand first');
+  if (!b) throw new Error('This brand is not saved yet — press Confirm brand in step 1 first.');
   const client = graphqlClient();
   const cols = await storeCollections(client);
   const vendors = brandVendors();

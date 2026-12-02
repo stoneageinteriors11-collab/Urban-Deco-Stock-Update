@@ -168,8 +168,10 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <div class="card-title"><span class="num">4</span> Create products (as Draft)</div>
     <p class="help">Creates the ticked <b>Ready</b> products as <b>Draft</b>: details, variants, prices, barcodes, metafields, stock from the CFS feed,
       sales channels, then photos with Image Sync (main + first 4 per colour). A product is never created twice.</p>
+    <div class="help" id="createCount" style="margin:6px 0 8px"></div>
     <div class="row">
       <label>Batch size <input type="number" id="batch" value="25" min="1" max="200" style="width:80px"></label>
+      <label title="How many products are made at the same time (1–5). Lower it if photos start failing.">At once <input type="number" id="parallel" value="5" min="1" max="5" style="width:60px"></label>
       <label class="chk"><input type="checkbox" id="skipWhite"> Skip white-background photos</label>
       <label class="chk"><input type="checkbox" id="skipSquare"> Skip non-square photos</label>
       <label class="chk"><input type="checkbox" id="createDry" checked> Dry run</label>
@@ -184,7 +186,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
   <!-- 5. Review & go live -->
   <div class="card off" id="c5">
     <div class="card-title"><span class="num">5</span> Review &amp; go live</div>
-    <p class="help">Open some drafts in Shopify, tick them as checked, then set them Active. Undo puts them back to Draft.</p>
+    <p class="help">Open some drafts in Shopify, tick them as checked, then set them Active. Undo puts them back to Draft. A product with no photos yet (for example one that is still being made) is left as Draft.</p>
     <div class="row">
       <button class="btn secondary" onclick="loadReview()">↻ Load drafts</button>
       <label class="chk"><input type="checkbox" id="revAll" onchange="document.querySelectorAll('.revSel').forEach(c=>c.checked=this.checked)"> Select all</label>
@@ -292,10 +294,21 @@ async function findBrand() {
     loadBrand(j.brandId, j.brand);
   } catch (e) { setStatus('brandStatus', e.message, 'err'); }
 }
+// Steps 5 and 5b read from Shopify for ONE brand: nothing from the previous brand stays on the page
+function resetLiveView() {
+  for (const id of ['revRows', 'pubRows', 'ordRows', 'ordLog']) $(id).innerHTML = '';
+  for (const id of ['revStatus', 'pubStatus', 'ordStatus']) setStatus(id, '');
+  $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
+  $('ordGaps').checked = false; $('ordDry').checked = true;
+  for (const id of ['revAll', 'pubAll']) $(id).checked = false;
+}
 async function loadBrand(id, info) {
+  const changed = brandId !== id;
+  if (changed) resetLiveView();
   brandId = id; $('brandChoices').innerHTML = '';
   $('c5').classList.remove('off');   // step 5 reads straight from Shopify — usable while the export loads (or if it fails)
   $('c7').classList.remove('off');
+  if (changed) loadOrder();   // 5b shows the new brand straight away (read-only check)
   setStatus('brandStatus', `Brand ${info ? info.vendor + ' ' : ''}(CFS ID ${id}) — getting the export from CFS…`);
   $('loadBar').classList.remove('hidden'); $('findBtn').disabled = true;
   try {
@@ -333,7 +346,7 @@ function resetPlanView() {
   for (const id of ['fType', 'fCfs', 'fRange']) $(id).innerHTML = `<option value="">${{ fType: 'All categories', fCfs: 'All CFS categories', fRange: 'All ranges' }[id]}</option>`;
   for (const id of ['planRows', 'colRows', 'colOther', 'colLog', 'createLog']) $(id).innerHTML = '';
   for (const id of ['planStatus', 'colStatus', 'createStatus']) setStatus(id, '');
-  $('planStats').innerHTML = ''; $('selCount').textContent = '';
+  $('planStats').innerHTML = ''; $('selCount').textContent = ''; $('createCount').textContent = '';
   if ($('createBar')) $('createBar').style.width = '0';
   ['c3', 'c4'].forEach(c => $(c).classList.add('off'));
 }
@@ -391,6 +404,18 @@ function renderStats() {
   $('planStats').innerHTML = [['', 'All', plan.rows.length], ...Object.keys(STATUS_TEXT).filter(k => c[k]).map(k => [k, STATUS_TEXT[k], c[k]]),
     ...(homeless ? [['nohome', 'No category collection', homeless]] : [])]
     .map(([k, l, n]) => `<div class="stat s-${k} ${filterStatus === k ? 'on' : ''}" onclick="filterStatus='${k}';renderStats();renderRows()"><b>${n}</b><span>${l}</span></div>`).join('');
+  renderCreateCount();
+}
+// Step 4: how many of this brand's products are in the store and how many are still to create
+function renderCreateCount() {
+  const el = $('createCount');
+  if (!plan) { el.textContent = ''; return; }
+  const n = st => plan.rows.filter(r => r.status === st).length;
+  const made = n('created'), there = n('in-store'), ready = n('ready'), nocol = n('no-colour'), chk = n('needs-check');
+  const blocked = n('needs-colour') + n('error'), left = ready + nocol + chk;
+  const parts = [ready && ready + ' ready', nocol && nocol + ' no colour', chk && chk + ' needs checking'].filter(Boolean).join(', ');
+  el.innerHTML = '<b>' + plan.rows.length + '</b> products in this brand\'s file · <b>' + (made + there) + '</b> in the store (' + made + ' made just now, ' + there + ' already there) · <b>' + left + '</b> still to create' + (left ? ' (' + parts + ')' : '')
+    + (blocked ? ' · ' + blocked + ' can\'t be created yet (needs a colour or has an error — see step 2)' : '');
 }
 function shownRows() {
   const q = $('fText').value.toLowerCase(), ty = $('fType').value, cf = $('fCfs').value, rg = $('fRange').value;
@@ -565,7 +590,7 @@ async function runCreate() {
   $('createBtn').disabled = true; $('createStop').classList.remove('hidden'); $('createLog').innerHTML = ''; $('createBar').style.width = '0';
   setStatus('createStatus', dryRun ? 'Dry run: checking products and photos…' : 'Creating…');
   try {
-    await stream(`${API}/create`, { sessionId: session.sessionId, handles, dryRun, skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
+    await stream(`${API}/create`, { sessionId: session.sessionId, handles, dryRun, parallel: Math.min(5, Math.max(1, Number($('parallel').value) || 5)), skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
       if (ev.type === 'status') setStatus('createStatus', ev.message);
       else if (ev.type === 'product') {
         $('createBar').style.width = Math.round(ev.done / ev.total * 100) + '%';
@@ -577,7 +602,7 @@ async function runCreate() {
         $('createLog').insertAdjacentHTML('beforeend', `<tr><td><b>${esc(ev.title)}</b><div class="muted small">${esc(ev.handle)}</div>${ev.adminUrl ? `<a class="small" target="_blank" href="${esc(ev.adminUrl)}">Open in Shopify</a>` : ''}</td>
           <td><span class="tag t-${ev.status}">${esc(ev.status.replace(/_/g, ' '))}</span></td>
           <td class="small">${esc(ev.message)}${ev.photoSource ? `<div class="muted">${esc(ev.photoSource)}</div>` : ''}<div class="thumbs">${thumbs}</div>${excl}${pv}</td></tr>`);
-        if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } }
+        if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } renderStats(); }
       } else if (ev.type === 'error') setStatus('createStatus', ev.message, 'err');
       else if (ev.type === 'done') {
         setStatus('createStatus', ev.dryRun ? `Dry run finished — nothing changed. ${ev.counts.wouldCreate} would be created, ${ev.counts.skipped} skipped${ev.counts.failed ? `, ${ev.counts.failed} with errors (see the list)` : ''}.${ev.counts.wouldCreate ? ' Untick Dry run to create them.' : ''}`
@@ -591,7 +616,7 @@ async function runCreate() {
 
 // ── 5. Review ──
 async function loadReview() {
-  const id = session?.brand?.id || brandId;
+  const id = brandId || session?.brand?.id;
   if (!id) return setStatus('revStatus', 'Find the brand first', 'err');
   setStatus('revStatus', 'Loading…');
   try {
@@ -635,7 +660,7 @@ async function retryPhotos() {
   } catch (e) { setStatus('revStatus', e.message, 'err'); }
 }
 async function loadCreatedCollections() {
-  const id = session?.brand?.id || brandId;
+  const id = brandId || session?.brand?.id;
   setStatus('pubStatus', 'Loading…');
   try {
     const r = await fetch(`${API}/created-collections?brandId=${id || ''}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
@@ -664,7 +689,7 @@ const KIND = { products: 'Products created', collections: 'Collections created',
 
 // ── 5b. Collection order ──
 async function loadOrder() {
-  const id = session?.brand?.id || brandId;
+  const id = brandId || session?.brand?.id;
   if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
   const extra = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
   const skip = [...document.querySelectorAll('.ordMade:not(:checked)')].map(c => c.value);
@@ -688,7 +713,7 @@ async function loadOrder() {
   } catch (e) { setStatus('ordStatus', e.message, 'err'); }
 }
 async function applyOrder() {
-  const id = session?.brand?.id || brandId;
+  const id = brandId || session?.brand?.id;
   if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
   const dryRun = $('ordDry').checked;
   if (!dryRun && !confirm('Change the Sort order / Brand of these collections in Shopify?')) return;

@@ -101,7 +101,7 @@ axios.post = async (url, body) => {
   if (/publishableUnpublish/.test(q)) { shop.published = shop.published.filter(x => x !== v.id); return ok({ publishableUnpublish: { userErrors: [] } }); }
   if (/productDelete/.test(q)) { shop.products = shop.products.filter(p => p.id !== v.input.id); shop.deleted.push(v.input.id); return ok({ productDelete: { deletedProductId: v.input.id, userErrors: [] } }); }
   if (/productUpdate/.test(q)) { const p = shop.products.find(x => x.id === v.product.id); p.status = v.product.status; shop.statusChanges.push(v.product); return ok({ productUpdate: { product: { id: p.id, status: p.status }, userErrors: [] } }); }
-  if (/product\(id/.test(q)) { const p = shop.products.find(x => x.id === v.id); return ok({ product: p ? { id: p.id, handle: p.handle, title: p.title, vendor: p.vendor, status: p.status, importRecord: recOf(p) } : null }); }
+  if (/product\(id/.test(q)) { const p = shop.products.find(x => x.id === v.id); return ok({ product: p ? { id: p.id, handle: p.handle, title: p.title, vendor: p.vendor, status: p.status, mediaCount: { count: p.photos ?? 3 }, importRecord: recOf(p) } : null }); }
   if (/products\(first: 100/.test(q)) {
     const vendor = (v.q.match(/vendor:'([^']+)'/) || [])[1];
     return ok({ products: { pageInfo: { hasNextPage: false }, nodes: shop.products.filter(p => p.vendor === vendor).map(p => ({ id: p.id, handle: p.handle, title: p.title, vendor: p.vendor,
@@ -306,8 +306,12 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
     });
     let prodRun;
     await t('create live: DRAFT, compare-at metafield definition made, THROTTLED retried, channels set, photos added, in the range', async () => {
+      let inflight = 0, maxInflight = 0;
+      onApply = async () => { inflight++; maxInflight = Math.max(maxInflight, inflight); await new Promise(r => setTimeout(r, 30)); inflight--; };
       const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      onApply = async () => {};
       assert.strictEqual(last.type, 'done', JSON.stringify(last));
+      assert(maxInflight >= 2, 'products are made at the same time (got ' + maxInflight + ' at once)');
       assert.strictEqual(last.counts.created, 2, JSON.stringify(last.counts));
       assert.strictEqual(shop.throttleNextSet, 0, 'THROTTLED once, then retried');
       assert.strictEqual(shop.variantDefs[0].key, 'cfs_compare_at_price'); assert.strictEqual(shop.variantDefs[0].type, 'money');
@@ -335,6 +339,15 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(shop.products.find(p => p.id === id).record.checked, true);
     });
     let actRun;
+    await t('Set selected to Active: a product with no photos yet is left as Draft', async () => {
+      const pr = shop.products.find(p => p.record); pr.photos = 0;
+      const dry = await sse('/activate', { productIds: [pr.id], dryRun: true });
+      assert.strictEqual(dry.last.counts.would, 0); assert.strictEqual(dry.last.counts.skipped, 1);
+      const { last, evs } = await sse('/activate', { productIds: [pr.id], dryRun: false });
+      assert.strictEqual(last.counts.activated, 0); assert.strictEqual(last.counts.skipped, 1); assert.strictEqual(pr.status, 'DRAFT');
+      assert(evs.some(e => /No photos yet/.test(e.message || '')), 'plain-language reason shown');
+      delete pr.photos;
+    });
     await t('Set selected to Active: only imported drafts; existing products left alone', async () => {
       const ids = shop.products.filter(p => p.record).map(p => p.id);
       let { last } = await sse('/activate', { productIds: [...ids, 'gid://shopify/Product/1'], dryRun: true });
@@ -438,7 +451,7 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
         await post('/stop', { runId: lastRunId });
       };
       const before = shop.sets.length;
-      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false });
+      const { last } = await sse('/create', { sessionId, handles: plan.rows.map(r => r.handle), dryRun: false, parallel: 1 });
       onApply = async () => {};
       assert.strictEqual(last.stopped, true, JSON.stringify(last));
       assert.strictEqual(last.counts.created, 1); assert.strictEqual(shop.sets.length - before, 1);
