@@ -416,6 +416,17 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       await sse('/undo', { runId: last.runId, dryRun: false });
       assert.strictEqual(g(503).sortOrder, null); assert.strictEqual(g(503).brand, null); assert.strictEqual(g(502).sortOrder, '11');
     });
+    await t('collection order: each collection the app made can be unticked (skipped)', async () => {
+      const id = 'gid://shopify/Collection/505';
+      shop.collections.push({ id, title: 'Urban Deco Kelston Skipme', handle: 'skip', ruleSet: null, record: { runId: 'run-20260101000000-bbbbbb', at: '2026-01-01T00:00:00Z', vendor: vendorName, kind: 'range', key: 'z' }, sortOrder: null, brand: null });
+      const all = await (await fetch(P('/order/plan?brandId=249'))).json();
+      const mine = all.candidates.made.find(c => c.id === id);
+      assert(mine && mine.kind === 'range' && !mine.skipped, 'listed, ticked by default'); assert(all.changes.some(c => c.id === id), 'ticked ones get a number');
+      const sk = await (await fetch(P('/order/plan?brandId=249&skip=' + id))).json();
+      assert(!sk.changes.some(c => c.id === id), 'unticked ones are left alone'); assert(sk.candidates.made.find(c => c.id === id).skipped);
+      const { last } = await sse('/order/apply', { brandId: 249, skipIds: [id], dryRun: true });
+      assert(!last.log.some(l => l.title === 'Urban Deco Kelston Skipme'), 'not in the dry run either');
+    });
     await t('Stop: the product being made is finished, the rest are not started', async () => {
       await sse('/plan', { sessionId });   // products were undone → ready again
       let stopped = false;

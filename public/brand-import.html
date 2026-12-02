@@ -667,9 +667,10 @@ async function loadOrder() {
   const id = session?.brand?.id || brandId;
   if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
   const extra = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
+  const skip = [...document.querySelectorAll('.ordMade:not(:checked)')].map(c => c.value);
   setStatus('ordStatus', 'Checking the collections in Shopify…');
   try {
-    const r = await fetch(`${API}/order/plan?brandId=${id}&closeGaps=${$('ordGaps').checked ? 1 : 0}&extra=${encodeURIComponent(extra.join(','))}`);
+    const r = await fetch(`${API}/order/plan?brandId=${id}&closeGaps=${$('ordGaps').checked ? 1 : 0}&extra=${encodeURIComponent(extra.join(','))}&skip=${encodeURIComponent(skip.join(','))}`);
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     const b = j.block;
     $('ordRows').innerHTML = j.changes.map(c => `<tr><td>${esc(c.title)}</td><td>${c.placed ? '<span class="muted">none</span>' : esc(c.from)} → <b>${esc(c.to)}</b></td>
@@ -678,7 +679,10 @@ async function loadOrder() {
     setStatus('ordStatus', `${j.vendor}: ${b.count ? `${b.count} collection(s) numbered ${b.start}–${b.end}` : 'no numbered collections yet'}. ${j.changes.length} change(s) would be made.${j.notices.length ? '\n' + j.notices.join('\n') : ''}`, 'ok');
     const cand = (arr, title, help) => arr.length ? `<details ${title.startsWith('This brand') ? 'open' : ''}><summary><b>${title}</b> <span class="muted small">(${arr.length})</span></summary><p class="help small">${help}</p>
       ${arr.map(c => `<label class="chk" style="display:block"><input type="checkbox" class="ordSel" value="${esc(c.id)}" ${extra.includes(c.id) ? 'checked' : ''} onchange="loadOrder()"> ${esc(c.title)}</label>`).join('')}</details>` : '';
-    const html = cand(j.candidates.brand, 'This brand\'s collections with no sort order', 'Probably added by hand. Tick the ones that should appear on the website list: they go at the end of this brand\'s group.')
+    const madeHtml = j.candidates.made.length ? `<details open><summary><b>Made by the app, no sort order yet</b> <span class="muted small">(${j.candidates.made.length})</span></summary>
+      <p class="help small">Ticked ones get a number and the "Urban Deco" brand label, so they can appear on the website list. Untick any you don't want listed there.</p>
+      ${j.candidates.made.map(c => `<label class="chk" style="display:block"><input type="checkbox" class="ordMade" value="${esc(c.id)}" ${c.skipped ? '' : 'checked'} onchange="loadOrder()"> ${esc(c.title)} <span class="muted small">(${c.kind === 'range' ? 'range' : 'brand + category'})</span></label>`).join('')}</details>` : '';
+    const html = madeHtml + cand(j.candidates.brand, 'This brand\'s collections with no sort order', 'Probably added by hand. Tick the ones that should appear on the website list: they go at the end of this brand\'s group.')
       + cand(j.candidates.others, 'Other collections with no sort order', 'Not linked to a brand. Left alone unless you tick them: ticked ones are added after the very last collection.');
     $('ordCands').innerHTML = html; $('ordCands').classList.toggle('hidden', !html);
   } catch (e) { setStatus('ordStatus', e.message, 'err'); }
@@ -689,9 +693,10 @@ async function applyOrder() {
   const dryRun = $('ordDry').checked;
   if (!dryRun && !confirm('Change the Sort order / Brand of these collections in Shopify?')) return;
   const extraIds = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
+  const skipIds = [...document.querySelectorAll('.ordMade:not(:checked)')].map(c => c.value);
   $('ordBtn').disabled = true; $('ordStop').classList.remove('hidden'); $('ordLog').innerHTML = '';
   try {
-    await stream(`${API}/order/apply`, { brandId: id, closeGaps: $('ordGaps').checked, extraIds, dryRun }, ev => {
+    await stream(`${API}/order/apply`, { brandId: id, closeGaps: $('ordGaps').checked, extraIds, skipIds, dryRun }, ev => {
       if (ev.type === 'item') { setStatus('ordStatus', `${ev.done} / ${ev.total}`); $('ordLog').insertAdjacentHTML('beforeend', `<tr><td>${esc(ev.title)}</td><td><span class="tag t-${ev.status}">${ev.status}</span></td><td class="small">${esc(ev.result)}</td></tr>`); }
       else if (ev.type === 'error') setStatus('ordStatus', ev.message, 'err');
       else if (ev.type === 'done') setStatus('ordStatus', ev.nothing ? 'Nothing to change.' : ev.dryRun ? 'Dry run finished — nothing changed. Untick Dry run to apply.' : `Done. Run ${ev.runId} saved (CSV log and Undo in step 6).`, 'ok');

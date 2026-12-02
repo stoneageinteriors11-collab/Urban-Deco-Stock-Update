@@ -301,4 +301,10 @@ t('collections with no number are only placed when the app made them or staff ti
   assert.deepStrictEqual(p.changes.map(c => [c.title, c.to]), [['Hidden', 11], ['Loose', 12]]);
 });
 
+t('skipped collections get no number; newOnly leaves earlier app-made ones alone', () => {
+  const cols = [col('Old', 10), col('A', null, { record: rec('Kelston House') }), col('B', null, { record: rec('Kelston House') }), col('New', null, { id: null, record: rec('Kelston House') })];
+  assert.deepStrictEqual(B.sortPlan(cols, 'Kelston House', VEN, { skipIds: ['c-A'] }).changes.map(c => c.title), ['B', 'New']);
+  assert.deepStrictEqual(B.sortPlan(cols, 'Kelston House', VEN, { newOnly: true }).changes.map(c => [c.title, c.to]), [['New', 11]]);
+});
+
 console.log(`\nbrandImport: ${n} passed`);

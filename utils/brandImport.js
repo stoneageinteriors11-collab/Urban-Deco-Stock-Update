@@ -775,8 +775,8 @@ const collectionKind = c => c.record?.kind || ((c.vendors || []).length ? 'brand
  *  - ticked collections that belong to no known brand go after everything, with no shifting.
  * Returns { changes:[{id,key,title,from,to,brandFrom,brandTo,placed}], notices, block }.
  */
-function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [] } = {}) {
-  const extra = new Set(extraIds);
+function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [], skipIds = [], newOnly = false } = {}) {
+  const extra = new Set(extraIds), skip = new Set(skipIds);
   const title = c => String(c.title || '');
   const byOrder = (a, b) => sortNum(a) - sortNum(b) || title(a).localeCompare(title(b));
   const kindRank = c => (collectionKind(c) === 'range' ? 0 : 1);
@@ -784,7 +784,9 @@ function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [] } = 
   const numbered = cols.filter(c => sortNum(c) != null);
   const mine = new Set(cols.filter(c => collectionVendor(c, vendors) === vendor));
   const block = [...mine].filter(c => sortNum(c) != null).sort(byOrder);
-  const unnumbered = cols.filter(c => sortNum(c) == null && ((c.id && extra.has(c.id)) || c.record?.vendor === vendor));
+  // app-made collections of this brand are placed unless skipped; newOnly = only ones not made yet (while creating collections)
+  const unnumbered = cols.filter(c => sortNum(c) == null && !(c.id && skip.has(c.id))
+    && ((c.id && extra.has(c.id)) || (c.record?.vendor === vendor && (!newOnly || !c.id))));
   const inBlock = unnumbered.filter(c => mine.has(c)).sort(byPlace);
   const atEnd = unnumbered.filter(c => !mine.has(c)).sort((a, b) => title(a).localeCompare(title(b)));
   const notices = [];

@@ -662,7 +662,7 @@ router.post('/collections', async (req, res) => {
     let sp = null;
     if (willCreate.length) {
       const pseudo = willCreate.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor: s.brand.vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
-      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors());
+      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors(), { newOnly: true });
       const real = sp.changes.filter(x => x.id);
       const moved = real.filter(x => !x.placed).length;
       const head = { title: 'Collection order', kind: 'order', smart: false, status: dryRun ? 'dry_run' : 'ok',
@@ -1076,16 +1076,19 @@ async function orderPlan(brandId, query = {}) {
   const cols = await storeCollections(client);
   const vendors = brandVendors();
   const extraIds = String(query.extra || '').split(',').filter(Boolean);
-  const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds });
+  const skipIds = String(query.skip || '').split(',').filter(Boolean);
+  const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds, skipIds });
   const noSort = cols.filter(c => B.sortNum(c) == null);
+  const made = noSort.filter(c => c.record?.vendor === b.vendor).map(c => ({ id: c.id, title: c.title, kind: B.collectionKind(c), skipped: skipIds.includes(c.id) }))
+    .sort((a, z) => (a.kind === 'range' ? 0 : 1) - (z.kind === 'range' ? 0 : 1) || a.title.localeCompare(z.title));
   const brandCands = noSort.filter(c => B.collectionVendor(c, vendors) === b.vendor && c.record?.vendor !== b.vendor).map(c => ({ id: c.id, title: c.title }));
   const others = noSort.filter(c => !B.collectionVendor(c, vendors) && !c.record).map(c => ({ id: c.id, title: c.title })).sort((a, z) => a.title.localeCompare(z.title));
-  return { b, client, plan, brandCands, others, extraIds };
+  return { b, client, plan, brandCands, others, made, extraIds };
 }
 router.get('/order/plan', async (req, res) => {
   try {
-    const { b, plan, brandCands, others } = await orderPlan(req.query.brandId, req.query);
-    res.json({ vendor: b.vendor, brandLabel: B.COLLECTION_BRAND, changes: plan.changes, notices: plan.notices, block: plan.block, candidates: { brand: brandCands, others } });
+    const { b, plan, brandCands, others, made } = await orderPlan(req.query.brandId, req.query);
+    res.json({ vendor: b.vendor, brandLabel: B.COLLECTION_BRAND, changes: plan.changes, notices: plan.notices, block: plan.block, candidates: { made, brand: brandCands, others } });
   } catch (e) { logRunError('brand import: order plan', {}, e); res.status(400).json({ error: e.message }); }
 });
 router.post('/order/apply', async (req, res) => {
@@ -1095,7 +1098,7 @@ router.post('/order/apply', async (req, res) => {
   const stopId = newId('stop');
   send({ type: 'run', runId: stopId });
   try {
-    const { b, client, plan } = await orderPlan(req.body?.brandId, { closeGaps: !!req.body?.closeGaps, extra: (req.body?.extraIds || []).join(',') });
+    const { b, client, plan } = await orderPlan(req.body?.brandId, { closeGaps: !!req.body?.closeGaps, extra: (req.body?.extraIds || []).join(','), skip: (req.body?.skipIds || []).join(',') });
     if (!plan.changes.length) { send({ type: 'done', dryRun, nothing: true, runId: null, log: [] }); sse.end(); return; }
     const run = startRunRecord('order', { brand: { id: b.id, vendor: b.vendor } });
     let n = 0;
