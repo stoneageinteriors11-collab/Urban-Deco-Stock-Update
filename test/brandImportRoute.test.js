@@ -339,6 +339,10 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(shop.products.find(p => p.id === id).record.checked, true);
     });
     let actRun;
+    await t('review summary: imported products by status (Draft waiting to be set Active)', async () => {
+      const sm = await (await fetch(P('/review/summary?brandId=249'))).json();
+      assert.deepStrictEqual(sm, { total: 2, draft: 2, active: 0, noPhotos: 0 });
+    });
     await t('Set selected to Active: a product with no photos yet is left as Draft', async () => {
       const pr = shop.products.find(p => p.record); pr.photos = 0;
       const dry = await sse('/activate', { productIds: [pr.id], dryRun: true });

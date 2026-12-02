@@ -133,6 +133,8 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
         <select id="fCfs" onchange="renderRows()"><option value="">All CFS categories</option></select>
         <select id="fRange" onchange="renderRows()"><option value="">All ranges</option></select>
         <label class="chk"><input type="checkbox" id="selAll" onchange="selectAllShown(this.checked)"> Tick all shown</label>
+        <button class="btn secondary small" onclick="tickLeftToCreate()" title="Ticks every Ready / No colour product that is not in the store yet, whatever the filters. Products already in the store, with errors or needing a check are not ticked.">Tick all left to create</button>
+        <button class="btn secondary small" onclick="untickAll()">Untick all</button>
         <span class="muted small" id="selCount"></span>
       </div>
       <div class="scroll"><table><thead><tr><th></th><th>Product</th><th>Status</th><th>Colours</th><th>Variants</th><th>Price</th><th>Photos in file</th><th>Category</th><th>Collections</th></tr></thead><tbody id="planRows"></tbody></table></div>
@@ -300,6 +302,7 @@ function resetLiveView() {
   for (const id of ['revStatus', 'pubStatus', 'ordStatus']) setStatus(id, '');
   $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
   $('ordGaps').checked = false; $('ordDry').checked = true;
+  liveCounts = null;
   for (const id of ['revAll', 'pubAll']) $(id).checked = false;
 }
 async function loadBrand(id, info) {
@@ -387,6 +390,7 @@ async function runPlan() {
 function gotPlan(p) {
   plan = p; selected = new Set(p.rows.filter(r => r.include).map(r => r.handle));
   $('detail').innerHTML = '';   // the open product may not be in this plan
+  loadLiveCounts();
   if (filterStatus && !p.rows.some(r => (filterStatus === 'nohome' ? r.noHome : r.status === filterStatus))) filterStatus = '';
   setStatus('planStatus', `${p.rows.length} products checked${p.stockProblem ? ' — CFS stock feed problem: ' + p.stockProblem : ` — CFS stock feed: ${p.stockProducts} products`}`, p.stockProblem ? 'err' : 'ok');
   $('planOut').classList.remove('hidden'); $('planCsv').classList.remove('hidden'); $('planCsv').href = `${API}/plan/${session.sessionId}/csv`;
@@ -414,8 +418,24 @@ function renderCreateCount() {
   const made = n('created'), there = n('in-store'), ready = n('ready'), nocol = n('no-colour'), chk = n('needs-check');
   const blocked = n('needs-colour') + n('error'), left = ready + nocol + chk;
   const parts = [ready && ready + ' ready', nocol && nocol + ' no colour', chk && chk + ' needs checking'].filter(Boolean).join(', ');
-  el.innerHTML = '<b>' + plan.rows.length + '</b> products in this brand\'s file · <b>' + (made + there) + '</b> in the store (' + made + ' made just now, ' + there + ' already there) · <b>' + left + '</b> still to create' + (left ? ' (' + parts + ')' : '')
-    + (blocked ? ' · ' + blocked + ' can\'t be created yet (needs a colour or has an error — see step 2)' : '');
+  const lc = liveCounts;
+  el.innerHTML = '<b>' + plan.rows.length + '</b> products in this brand\'s file · <b>' + (made + there) + '</b> in the store (' + made + ' made just now, ' + there + ' already there) · <b>' + left + '</b> left to create as Draft' + (left ? ' (' + parts + ')' : '')
+    + (blocked ? ' · ' + blocked + ' can\'t be created yet (needs a colour or has an error — see step 2)' : '')
+    + '<br>In Shopify: ' + (lc ? '<b>' + lc.draft + '</b> Draft waiting to be set Active' + (lc.noPhotos ? ' (' + lc.noPhotos + ' with no photos yet)' : '') + ' · <b>' + lc.active + '</b> already Active' : 'counting…');
+}
+// Imported products in Shopify by status (Draft = still to be set Active). Read from Shopify, so it stays right after a restart.
+let liveCounts = null;
+function setLiveCounts(products) {
+  liveCounts = { draft: products.filter(p => p.status === 'DRAFT').length, active: products.filter(p => p.status === 'ACTIVE').length, noPhotos: products.filter(p => p.status === 'DRAFT' && p.photos === 0).length };
+  renderCreateCount();
+}
+async function loadLiveCounts() {
+  const id = brandId || session?.brand?.id; if (!id) return;
+  try {
+    const j = await (await fetch(`${API}/review/summary?brandId=${id}`)).json();
+    if (j.error) throw new Error(j.error);
+    if ((brandId || session?.brand?.id) === id) { liveCounts = j; renderCreateCount(); }
+  } catch (_) { /* the counter just shows "counting…" */ }
 }
 function shownRows() {
   const q = $('fText').value.toLowerCase(), ty = $('fType').value, cf = $('fCfs').value, rg = $('fRange').value;
@@ -435,6 +455,14 @@ function renderRows() {
   $('selCount').textContent = `${selected.size} ticked to create`;
 }
 function toggleSel(h, on) { if (on) selected.add(h); else selected.delete(h); post(`${API}/plan/edit`, { sessionId: session.sessionId, handle: h, include: on }).catch(() => {}); $('selCount').textContent = `${selected.size} ticked to create`; }
+// Ticks exactly the products that can still be created (Ready / No colour) — never the ones already in the store — whatever the filters
+function tickLeftToCreate() {
+  selected = new Set(plan.rows.filter(r => r.status === 'ready' || r.status === 'no-colour').map(r => r.handle));
+  const check = plan.rows.filter(r => r.status === 'needs-check').length;
+  renderRows();
+  $('selCount').textContent = `${selected.size} ticked to create (all products left to create)${check ? ` — ${check} "Needs checking" not ticked` : ''}`;
+}
+function untickAll() { selected = new Set(); renderRows(); }
 function selectAllShown(on) { for (const r of shownRows()) if (r.status === 'ready' || r.status === 'no-colour') { if (on) selected.add(r.handle); else selected.delete(r.handle); } renderRows(); }
 // Plain explanation for "Repeated option values", built from the product's variants
 function repeatedHelp(r) {
@@ -602,11 +630,12 @@ async function runCreate() {
         $('createLog').insertAdjacentHTML('beforeend', `<tr><td><b>${esc(ev.title)}</b><div class="muted small">${esc(ev.handle)}</div>${ev.adminUrl ? `<a class="small" target="_blank" href="${esc(ev.adminUrl)}">Open in Shopify</a>` : ''}</td>
           <td><span class="tag t-${ev.status}">${esc(ev.status.replace(/_/g, ' '))}</span></td>
           <td class="small">${esc(ev.message)}${ev.photoSource ? `<div class="muted">${esc(ev.photoSource)}</div>` : ''}<div class="thumbs">${thumbs}</div>${excl}${pv}</td></tr>`);
-        if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } renderStats(); }
+        if (ev.status === 'created' || ev.status === 'created_photo_problem') { const r = plan.rows.find(x => x.handle === ev.handle); if (r) { r.status = 'created'; selected.delete(ev.handle); } if (liveCounts) { liveCounts.draft++; if (ev.status === 'created_photo_problem') liveCounts.noPhotos++; } renderStats(); }
       } else if (ev.type === 'error') setStatus('createStatus', ev.message, 'err');
       else if (ev.type === 'done') {
         setStatus('createStatus', ev.dryRun ? `Dry run finished — nothing changed. ${ev.counts.wouldCreate} would be created, ${ev.counts.skipped} skipped${ev.counts.failed ? `, ${ev.counts.failed} with errors (see the list)` : ''}.${ev.counts.wouldCreate ? ' Untick Dry run to create them.' : ''}`
           : `${ev.stopped ? 'Stopped. ' : ''}Created ${ev.counts.created}, skipped ${ev.counts.skipped}, failed ${ev.counts.failed}${ev.counts.photoProblems ? `, photo problems ${ev.counts.photoProblems} (retry in step 5)` : ''}. Run ${ev.runId} saved — CSV log in step 6.`, ev.counts.failed ? 'err' : 'ok');
+        if (!ev.dryRun) loadLiveCounts();
         renderStats(); renderRows();
       }
     });
@@ -621,6 +650,7 @@ async function loadReview() {
   setStatus('revStatus', 'Loading…');
   try {
     const r = await fetch(`${API}/review?brandId=${id}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    setLiveCounts(j.products);
     $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}"></td>
       <td><a target="_blank" href="${esc(p.adminUrl)}">${esc(p.title)}</a><div class="muted small">${esc(p.handle)} · ${esc(p.createdAt.slice(0, 10))}</div></td>
       <td><span class="tag t-${p.status === 'ACTIVE' ? 'ok' : 'dry_run'}">${esc(p.status)}</span></td><td>${p.photos ?? ''}</td><td>${p.stock ?? ''}</td>
@@ -758,7 +788,7 @@ async function undoRun(id, dryRun) {
     await stream(`${API}/undo`, { runId: id, dryRun }, ev => {
       if (ev.type === 'item') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); setStatus('runStatus', lines.slice(-15).join('\n')); }
       else if (ev.type === 'error') setStatus('runStatus', ev.message, 'err');
-      else if (ev.type === 'done') { setStatus('runStatus', (ev.nothing ? 'Nothing left to undo.' : ev.dryRun ? 'Preview — nothing changed:' : 'Undone:') + '\n' + lines.join('\n'), 'ok'); if (!ev.dryRun) loadRuns(); }
+      else if (ev.type === 'done') { setStatus('runStatus', (ev.nothing ? 'Nothing left to undo.' : ev.dryRun ? 'Preview — nothing changed:' : 'Undone:') + '\n' + lines.join('\n'), 'ok'); if (!ev.dryRun) { loadRuns(); loadLiveCounts(); } }
     });
   } catch (e) { setStatus('runStatus', e.message, 'err'); }
 }

@@ -964,6 +964,16 @@ router.get('/review', async (req, res) => {
     res.json({ products: await importedProducts(graphqlClient(), b.vendor) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
+// Counts for step 4: this brand's imported products in Shopify by status (Draft = still to be set Active)
+router.get('/review/summary', async (req, res) => {
+  try {
+    const b = brands.getBrand(req.query.brandId);
+    if (!b) throw new Error('Unknown brand');
+    const list = await importedProducts(graphqlClient(), b.vendor);
+    res.json({ total: list.length, draft: list.filter(p => p.status === 'DRAFT').length, active: list.filter(p => p.status === 'ACTIVE').length,
+      noPhotos: list.filter(p => p.status === 'DRAFT' && p.photos === 0).length });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
 router.post('/review/checked', async (req, res) => {
   try {
     const client = graphqlClient();
