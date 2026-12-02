@@ -102,7 +102,8 @@ const Q_HANDLES = `query h($q: String!) { products(first: 250, query: $q) { node
 const Q_SKUS = `query s($q: String!) { productVariants(first: 250, query: $q) { nodes { sku product { id handle vendor } } } }`;
 const Q_VENDORS = `query v($after: String) { productVendors(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes } }`;
 const Q_COLLECTIONS = `query c($after: String) { collections(first: 250, after: $after) { pageInfo { hasNextPage endCursor }
-  nodes { id title handle ruleSet { appliedDisjunctively rules { column relation condition } } ${IMPORT_MF} } } }`;
+  nodes { id title handle ruleSet { appliedDisjunctively rules { column relation condition } } ${IMPORT_MF}
+    sortMf: metafield(namespace: "custom", key: "sort_order") { value } brandMf: metafield(namespace: "custom", key: "brand") { value } } } }`;
 const Q_COLLECTION_VENDORS = `query v($id: ID!) { collection(id: $id) { products(first: 30) { nodes { vendor } } } }`;
 const Q_REF_PRODUCT_PUBS = `query { products(first: 1, query: "vendor:'Urban Deco' status:active", sortKey: CREATED_AT, reverse: true) {
   nodes { resourcePublications(first: 30) { nodes { publication { id } } } } } }`;
@@ -189,6 +190,7 @@ async function storeCollections(client) {
       const rules = c.ruleSet?.rules || [];
       let record = null; try { record = c.importRecord?.value ? JSON.parse(c.importRecord.value) : null; } catch (_) { record = null; }
       out.push({ id: c.id, title: c.title, handle: c.handle, smart: !!c.ruleSet, disjunctive: !!c.ruleSet?.appliedDisjunctively,
+        sortOrder: c.sortMf?.value ?? null, brand: c.brandMf?.value ?? null,
         tags: rules.filter(r => r.column === 'TAG' && r.relation === 'EQUALS').map(r => r.condition),
         vendors: rules.filter(r => r.column === 'VENDOR').map(r => r.condition),
         rules: rules.map(r => ({ column: r.column, relation: r.relation, condition: r.condition })), record });
@@ -197,6 +199,33 @@ async function storeCollections(client) {
   } while (after);
   return out;
 }
+// ── Collection sort order + brand label ──
+const M_MF_DELETE = `mutation d($m: [MetafieldIdentifierInput!]!) { metafieldsDelete(metafields: $m) { userErrors { field message } } }`;
+const Q_COLLECTION_SORT = `query c($id: ID!) { collection(id: $id) { id title sortMf: metafield(namespace: "custom", key: "sort_order") { value } brandMf: metafield(namespace: "custom", key: "brand") { value } } }`;
+const brandVendors = () => brands.BRANDS.map(b => b.vendor).filter(v => v && v !== B.COLLECTION_BRAND);
+async function writeSortFields(client, changes) {
+  const m = [];
+  for (const c of changes) {
+    m.push({ ownerId: c.id, ...B.SORT_MF, value: String(c.to) });
+    if (c.brandTo && c.brandTo !== c.brandFrom) m.push({ ownerId: c.id, ...B.BRAND_MF, value: c.brandTo });
+  }
+  for (let i = 0; i < m.length; i += 25) { const d = await gql(client, M_MF_SET, { m: m.slice(i, i + 25) }); errs(d.metafieldsSet, 'Setting the sort order'); }
+}
+/** Write the changes in small chunks; each chunk is saved in the run record straight after, so Undo knows the old values */
+async function applySortChanges(client, run, changes, shouldStop = () => false) {
+  let n = 0;
+  for (let i = 0; i < changes.length; i += 12) {
+    if (shouldStop()) break;
+    const part = changes.slice(i, i + 12);
+    await writeSortFields(client, part);
+    for (const c of part) run.entries.push({ type: 'sort', collectionId: c.id, title: c.title, beforeSort: c.from, beforeBrand: c.brandFrom, afterSort: String(c.to), afterBrand: c.brandTo });
+    saveRunRecord(run);
+    n += part.length;
+  }
+  return n;
+}
+const sortNote = c => (c.placed ? `new sort order ${c.to}` : `sort order ${c.from} → ${c.to}`);
+
 // Sales channels need the read_publications / write_publications permissions on the app's Shopify connection
 const Q_APP_SCOPES = `query { currentAppInstallation { accessScopes { handle } } }`;
 const CHANNEL_SCOPES = ['read_publications', 'write_publications'];
@@ -594,9 +623,10 @@ router.get('/plan/:id/csv', (req, res) => {
 });
 
 // ── Collections ──────────────────────────────────────────────────────────────
-function collectionInput(c, vendor, runId) {
+function collectionInput(c, vendor, runId, sortOrder = null) {
   const input = { title: c.title, handle: B.handleize(c.title),
     metafields: [{ ...B.IMPORT_MF, type: 'json', value: JSON.stringify({ runId, at: new Date().toISOString(), vendor, kind: c.kind, key: c.key }) }] };
+  if (sortOrder != null) input.metafields.push({ ...B.SORT_MF, value: String(sortOrder) }, { ...B.BRAND_MF, value: B.COLLECTION_BRAND });
   if (c.smart) {
     const rules = (c.rule?.tags || [c.title]).map(tag => ({ column: 'TAG', relation: 'EQUALS', condition: tag }));
     if (c.rule?.vendor) rules.push({ column: 'VENDOR', relation: 'EQUALS', condition: c.rule.vendor });
@@ -626,6 +656,22 @@ router.post('/collections', async (req, res) => {
     run = startRunRecord('collections', s);
     const created = s.created;   // handle → product id (products already made in this session)
     let done = 0;
+    // Sort order + brand label for the collections about to be made (they join the end of the brand's block)
+    const willCreate = picked.filter(c => !(c.status === 'created' || s.createdCollections[c.key])
+      && !(c.status === 'exists' || (c.status === 'near' && c.useExisting)) && ['range', 'brand-category'].includes(c.kind));
+    let sp = null;
+    if (willCreate.length) {
+      const pseudo = willCreate.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor: s.brand.vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
+      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors());
+      const real = sp.changes.filter(x => x.id);
+      const moved = real.filter(x => !x.placed).length;
+      const head = { title: 'Collection order', kind: 'order', smart: false, status: dryRun ? 'dry_run' : 'ok',
+        result: `${willCreate.length} new collection(s) get the next sort order numbers (${sp.changes.filter(x => !x.id).map(x => x.to).join(', ')}) and brand "${B.COLLECTION_BRAND}"`
+          + (moved ? `; ${moved} other collection(s) after this brand move along to make room` : '') + (sp.notices.length ? ` — ${sp.notices.join(' ')}` : '') };
+      if (!dryRun && real.length) await applySortChanges(client, run, real);
+      run.log.push(head); send({ type: 'collection', done: 0, total: picked.length, ...head });
+    }
+    const sortFor = key => sp?.changes.find(x => !x.id && x.key === key);
     for (const c of picked) {
       if (stopRequests.has(runId)) { send({ type: 'status', message: 'Stopped' }); break; }
       done++;
@@ -640,7 +686,8 @@ router.post('/collections', async (req, res) => {
             line.result = `${dryRun ? 'Would add' : 'Added'} ${productIds.length} product(s) to the existing collection "${target.title}"`;
           } else line.result = target.smart ? `Existing smart collection "${target.title}" — products join it by tag` : `Existing collection "${target.title}" — products are added when they are created`;
         } else {
-          const input = collectionInput(c, s.brand.vendor, run.id);
+          const sortInfo = sortFor(c.key);
+          const input = collectionInput(c, s.brand.vendor, run.id, sortInfo?.to);
           if (!c.smart && productIds.length) input.products = productIds;
           let imageNote = '';
           if (c.image?.src) {
@@ -661,7 +708,7 @@ router.post('/collections', async (req, res) => {
             line.result = `Created (unpublished) — ${col.handle}`;
             line.collectionId = col.id;
           }
-          line.result += imageNote;
+          line.result += imageNote + (sortInfo ? ` — sort order ${sortInfo.to}, brand "${B.COLLECTION_BRAND}"` : '');
         }
         line.status = dryRun ? 'dry_run' : 'ok';
       } catch (e) {
@@ -1021,6 +1068,62 @@ router.get('/runs/:id/csv', (req, res) => {
   const cols = [...new Set(r.log.flatMap(x => Object.keys(x)))];
   res.send('﻿' + B.toCsv(r.log, cols));
 });
+// ── Collection order: keep each brand's collections together on the website's /collections page ──
+async function orderPlan(brandId, query = {}) {
+  const b = brands.getBrand(brandId);
+  if (!b) throw new Error('Find the brand first');
+  const client = graphqlClient();
+  const cols = await storeCollections(client);
+  const vendors = brandVendors();
+  const extraIds = String(query.extra || '').split(',').filter(Boolean);
+  const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds });
+  const noSort = cols.filter(c => B.sortNum(c) == null);
+  const brandCands = noSort.filter(c => B.collectionVendor(c, vendors) === b.vendor && c.record?.vendor !== b.vendor).map(c => ({ id: c.id, title: c.title }));
+  const others = noSort.filter(c => !B.collectionVendor(c, vendors) && !c.record).map(c => ({ id: c.id, title: c.title })).sort((a, z) => a.title.localeCompare(z.title));
+  return { b, client, plan, brandCands, others, extraIds };
+}
+router.get('/order/plan', async (req, res) => {
+  try {
+    const { b, plan, brandCands, others } = await orderPlan(req.query.brandId, req.query);
+    res.json({ vendor: b.vendor, brandLabel: B.COLLECTION_BRAND, changes: plan.changes, notices: plan.notices, block: plan.block, candidates: { brand: brandCands, others } });
+  } catch (e) { logRunError('brand import: order plan', {}, e); res.status(400).json({ error: e.message }); }
+});
+router.post('/order/apply', async (req, res) => {
+  const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';
+  const sse = openSse(res);
+  const { send } = sse;
+  const stopId = newId('stop');
+  send({ type: 'run', runId: stopId });
+  try {
+    const { b, client, plan } = await orderPlan(req.body?.brandId, { closeGaps: !!req.body?.closeGaps, extra: (req.body?.extraIds || []).join(',') });
+    if (!plan.changes.length) { send({ type: 'done', dryRun, nothing: true, runId: null, log: [] }); sse.end(); return; }
+    const run = startRunRecord('order', { brand: { id: b.id, vendor: b.vendor } });
+    let n = 0;
+    if (dryRun) {
+      for (const c of plan.changes) {
+        const line = { title: c.title, status: 'dry_run', result: `Would set ${sortNote(c)}${c.brandTo !== c.brandFrom ? `, brand "${c.brandTo}"` : ''}` };
+        run.log.push(line); send({ type: 'item', done: ++n, total: plan.changes.length, ...line });
+      }
+    } else {
+      for (let i = 0; i < plan.changes.length; i += 12) {
+        if (stopRequests.has(stopId)) { send({ type: 'status', message: 'Stopped' }); run.stopped = true; break; }
+        const part = plan.changes.slice(i, i + 12);
+        try {
+          await applySortChanges(client, run, part);
+          for (const c of part) { const line = { title: c.title, status: 'ok', result: `Set ${sortNote(c)}${c.brandTo !== c.brandFrom ? `, brand "${c.brandTo}"` : ''}` }; run.log.push(line); send({ type: 'item', done: ++n, total: plan.changes.length, ...line }); }
+        } catch (e) {
+          logRunError('brand import: order apply', { brand: b.vendor }, e);
+          for (const c of part) { const line = { title: c.title, status: 'error', result: e.message }; run.log.push(line); send({ type: 'item', done: ++n, total: plan.changes.length, ...line }); }
+        }
+      }
+      saveRunRecord(run);
+    }
+    send({ type: 'done', dryRun, runId: dryRun ? null : run.id, log: run.log });
+  } catch (e) { logRunError('brand import: order apply', {}, e); send({ type: 'error', message: e.message }); }
+  stopRequests.delete(stopId);
+  sse.end();
+});
+
 // Rebuild lost run records (Render wipes the disk) from the import marker every product / collection
 // carries in Shopify: { runId, … }. Only "created" runs can be rebuilt — that is what Undo deletes.
 router.post('/runs/rebuild', async (req, res) => {
@@ -1105,6 +1208,21 @@ router.post('/undo', async (req, res) => {
         } else if (e.type === 'status') {
           if (dryRun) { line.status = 'dry_run'; line.message = 'Would set back to Draft'; }
           else { const d = await gql(client, M_PRODUCT_STATUS, { product: { id: e.productId, status: e.before || 'DRAFT' } }); errs(d.productUpdate, 'Setting Draft'); line.status = 'ok'; line.message = 'Set back to Draft'; e.undoneAt = new Date().toISOString(); }
+        } else if (e.type === 'sort') {
+          const cur = (await gql(client, Q_COLLECTION_SORT, { id: e.collectionId })).collection;
+          if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }
+          else if ((cur.sortMf?.value ?? null) !== e.afterSort) { line.status = 'skipped'; line.message = 'Sort order was changed after this run — left alone'; }
+          else if (dryRun) { line.status = 'dry_run'; line.message = `Would put the sort order back to ${e.beforeSort ?? 'empty'}`; }
+          else {
+            const del = [], set = [];
+            if (e.beforeSort == null) del.push({ ownerId: e.collectionId, namespace: B.SORT_MF.namespace, key: B.SORT_MF.key }); else set.push({ ownerId: e.collectionId, ...B.SORT_MF, value: String(e.beforeSort) });
+            if ((e.beforeBrand ?? null) !== (e.afterBrand ?? null)) {
+              if (e.beforeBrand == null) del.push({ ownerId: e.collectionId, namespace: B.BRAND_MF.namespace, key: B.BRAND_MF.key }); else set.push({ ownerId: e.collectionId, ...B.BRAND_MF, value: e.beforeBrand });
+            }
+            if (set.length) { const d = await gql(client, M_MF_SET, { m: set }); errs(d.metafieldsSet, 'Restoring the sort order'); }
+            if (del.length) { const d = await gql(client, M_MF_DELETE, { m: del }); errs(d.metafieldsDelete, 'Clearing the sort order'); }
+            line.status = 'ok'; line.message = `Sort order put back to ${e.beforeSort ?? 'empty'}`; e.undoneAt = new Date().toISOString();
+          }
         } else if (e.type === 'publish') {
           if (dryRun) { line.status = 'dry_run'; line.message = `Would unpublish from ${e.publicationIds.length} sales channel(s)`; }
           else { const d = await gql(client, M_UNPUBLISH, { id: e.collectionId, input: e.publicationIds.map(publicationId => ({ publicationId })) }); errs(d.publishableUnpublish, 'Unpublishing'); line.status = 'ok'; line.message = 'Unpublished'; e.undoneAt = new Date().toISOString(); }

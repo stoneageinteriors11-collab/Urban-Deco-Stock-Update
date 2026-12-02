@@ -48,10 +48,15 @@ axios.post = async (url, body) => {
   if (/metafieldsSet/.test(q)) {
     for (const m of v.m) {
       if (m.ownerId === 'gid://shopify/Shop/1') shop.meta = m.value;
+      else if (/Collection\//.test(m.ownerId)) { const c = shop.collections.find(x => x.id === m.ownerId); if (c) { if (m.key === 'sort_order') c.sortOrder = m.value; if (m.key === 'brand') c.brand = m.value; } }
       else { const p = shop.products.find(x => x.id === m.ownerId); if (p) p.record = JSON.parse(m.value); }
       shop.mfSets.push(m);
     }
     return ok({ metafieldsSet: { userErrors: [] } });
+  }
+  if (/metafieldsDelete/.test(q)) {
+    for (const m of v.m) { const c = shop.collections.find(x => x.id === m.ownerId); if (c) { if (m.key === 'sort_order') c.sortOrder = null; if (m.key === 'brand') c.brand = null; } }
+    return ok({ metafieldsDelete: { userErrors: [] } });
   }
   if (/productVendors/.test(q)) return ok({ productVendors: { pageInfo: { hasNextPage: false }, nodes: ['Urban Deco', 'Kelston'] } });
   if (/metafieldDefinitionCreate/.test(q)) { shop.variantDefs.push(v.d); return ok({ metafieldDefinitionCreate: { createdDefinition: { id: 'd1' }, userErrors: [] } }); }
@@ -82,11 +87,13 @@ axios.post = async (url, body) => {
   if (/shop \{ currencyCode \}/.test(q)) return ok({ shop: { currencyCode: 'GBP' }, locations: { nodes: [{ id: 'gid://shopify/Location/7', name: 'Shop' }] } });
   if (/products\(first: 1, query/.test(q)) return ok({ products: { nodes: [{ resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }, { publication: { id: 'gid://shopify/Publication/2' } }] } }] } });
   if (/collections\(first: 10, query/.test(q)) return ok({ collections: { nodes: [{ title: 'Sideboards', ruleSet: { rules: [{ column: 'TAG' }] }, resourcePublications: { nodes: [{ publication: { id: 'gid://shopify/Publication/1' } }] } }] } });
-  if (/collections\(first: 250/.test(q)) return ok({ collections: { pageInfo: { hasNextPage: false }, nodes: shop.collections.map(c => ({ ...c, importRecord: recOf(c) })) } });
+  if (/collections\(first: 250/.test(q)) return ok({ collections: { pageInfo: { hasNextPage: false }, nodes: shop.collections.map(c => ({ ...c, importRecord: recOf(c), sortMf: c.sortOrder != null ? { value: c.sortOrder } : null, brandMf: c.brand ? { value: c.brand } : null })) } });
+  if (/collection\(id: \$id\) \{ id title sortMf/.test(q)) { const c = shop.collections.find(x => x.id === v.id); return ok({ collection: c ? { id: c.id, title: c.title, sortMf: c.sortOrder != null ? { value: c.sortOrder } : null, brandMf: c.brand ? { value: c.brand } : null } : null }); }
   if (/collection\(id/.test(q)) return ok({ collection: { products: { nodes: [] } } });
   if (/collectionCreate/.test(q)) {
     const id = `gid://shopify/Collection/${shop.next++}`;
-    shop.collections.push({ id, title: v.input.title, handle: v.input.handle, ruleSet: v.input.ruleSet || null, record: JSON.parse(v.input.metafields[0].value), products: v.input.products || [], image: v.input.image || null });
+    shop.collections.push({ id, title: v.input.title, handle: v.input.handle, ruleSet: v.input.ruleSet || null, record: JSON.parse(v.input.metafields[0].value), products: v.input.products || [], image: v.input.image || null,
+      sortOrder: v.input.metafields.find(m => m.key === 'sort_order')?.value ?? null, brand: v.input.metafields.find(m => m.key === 'brand')?.value ?? null });
     return ok({ collectionCreate: { collection: { id, title: v.input.title, handle: v.input.handle }, userErrors: [] } });
   }
   if (/collectionDelete/.test(q)) { shop.collections = shop.collections.filter(c => c.id !== v.input.id); shop.deleted.push(v.input.id); return ok({ collectionDelete: { deletedCollectionId: v.input.id, userErrors: [] } }); }
@@ -237,18 +244,21 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(range.image.src, 'https://images.choicefurnituresuperstore.co.uk/images/249/3-1793699934Kelston-House-Solana.jpg');
       plan.collections = j.collections;
     });
-    let colRun;
+    let colRun, vendorName;
     await t('collections: dry run changes nothing; live creates the range (smart, tag = the brand range) unpublished with a run record', async () => {
       const key = plan.collections.find(c => c.kind === 'range').key;
       let { last } = await sse('/collections', { sessionId, keys: [key], dryRun: true });
-      assert.strictEqual(last.type, 'done'); assert(last.log[0].result.includes('Would create smart collection (tag = Kelston House Solana)'), last.log[0].result);
+      assert.strictEqual(last.type, 'done'); assert(last.log.find(x => x.kind === 'range').result.includes('Would create smart collection (tag = Kelston House Solana)'), JSON.stringify(last.log));
+      assert(/get the next sort order numbers \(1\)/.test(last.log[0].result), last.log[0].result);
       assert.strictEqual(shop.collections.length, 1);
       ({ last } = await sse('/collections', { sessionId, keys: [key], dryRun: false }));
       assert.strictEqual(last.type, 'done', JSON.stringify(last));
       const made = shop.collections.find(c => c.title === 'Urban Deco Solana');
       assert(made && made.ruleSet && made.ruleSet.rules[0].condition === 'Kelston House Solana', 'smart range collection');
       assert.strictEqual(made.image?.src, 'https://images.choicefurnituresuperstore.co.uk/images/249/3-1793699934Kelston-House-Solana.jpg', 'range picture set');
-      assert(/with the CFS range picture/.test(last.log[0].result), last.log[0].result);
+      assert(/with the CFS range picture/.test(last.log.find(x => x.kind === 'range').result));
+      assert.strictEqual(made.sortOrder, '1', 'first number after the store highest (none)'); assert.strictEqual(made.brand, 'Urban Deco');
+      vendorName = made.record.vendor;
       assert.strictEqual(made.record.runId, last.runId);
       assert(!shop.published.includes(made.id), 'not published');
       colRun = last.runId;
@@ -384,6 +394,27 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       await sse('/undo', { runId: colRun, dryRun: false });
       assert(!shop.collections.some(c => c.title === 'Urban Deco Solana'));
       assert(shop.collections.some(c => c.title === 'Beds'), 'existing collection untouched');
+    });
+    await t('collection order: a collection added by hand goes to the end of the brand group, later ones move along, undo restores', async () => {
+      const rec = { runId: 'run-20260101000000-aaaaaa', at: '2026-01-01T00:00:00Z', vendor: vendorName, kind: 'range', key: 'x' };
+      shop.collections.push(
+        { id: 'gid://shopify/Collection/501', title: 'Urban Deco Kelston Old', handle: 'old', ruleSet: null, record: rec, sortOrder: '10', brand: 'Urban Deco' },
+        { id: 'gid://shopify/Collection/502', title: 'Urban Deco Someone Else', handle: 'else', ruleSet: null, record: null, sortOrder: '11', brand: 'Urban Deco' },
+        { id: 'gid://shopify/Collection/503', title: 'Urban Deco Kelston Manual', handle: 'manual', ruleSet: null, record: { ...rec, key: 'y' }, sortOrder: null, brand: null },
+        { id: 'gid://shopify/Collection/504', title: 'Hidden Old Thing', handle: 'hidden', ruleSet: null, record: null, sortOrder: null, brand: null });
+      const pl = await (await fetch(P('/order/plan?brandId=249'))).json();
+      assert.deepStrictEqual(pl.changes.map(c => [c.title, c.from, c.to]), [['Urban Deco Kelston Manual', null, 11], ['Urban Deco Someone Else', '11', 12]]);
+      assert(pl.candidates.others.some(c => c.title === 'Hidden Old Thing'), 'unnumbered collections are only offered, never changed');
+      let { last } = await sse('/order/apply', { brandId: 249, dryRun: true });
+      assert.strictEqual(last.type, 'done'); assert.strictEqual(shop.collections.find(c => c.id.endsWith('/503')).sortOrder, null, 'dry run changes nothing');
+      ({ last } = await sse('/order/apply', { brandId: 249, dryRun: false }));
+      const g = id => shop.collections.find(c => c.id.endsWith('/' + id));
+      assert.strictEqual(g(503).sortOrder, '11'); assert.strictEqual(g(503).brand, 'Urban Deco'); assert.strictEqual(g(502).sortOrder, '12'); assert.strictEqual(g(504).sortOrder, null);
+      const again = await (await fetch(P('/order/plan?brandId=249'))).json(); assert.strictEqual(again.changes.length, 0, 'second check: nothing to do');
+      const tick = await (await fetch(P('/order/plan?brandId=249&extra=gid://shopify/Collection/504'))).json();
+      assert.deepStrictEqual(tick.changes.map(c => [c.title, c.to]), [['Hidden Old Thing', 13]], 'ticked unknown collection goes after everything');
+      await sse('/undo', { runId: last.runId, dryRun: false });
+      assert.strictEqual(g(503).sortOrder, null); assert.strictEqual(g(503).brand, null); assert.strictEqual(g(502).sortOrder, '11');
     });
     await t('Stop: the product being made is finished, the rest are not started', async () => {
       await sse('/plan', { sessionId });   // products were undone → ready again

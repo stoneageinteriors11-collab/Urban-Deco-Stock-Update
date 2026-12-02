@@ -206,6 +206,24 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <p class="help small" style="margin-top:10px">After going live, run the brand's <a href="/brands.html">product codes</a> step and the <a href="/image-sync.html">Image Sync</a> check as usual.</p>
   </div>
 
+  <!-- 5b. Collection order -->
+  <div class="card off" id="c7">
+    <div class="card-title"><span class="num">5b</span> Collection order on the website</div>
+    <p class="help">The website's collections page lists collections by their <b>Sort order</b> number, with the <b>Brand</b> label "Urban Deco". New collections made in step 3 get their numbers automatically, at the end of this brand's group.
+      Use this step if someone adds or deletes a brand's collection by hand: the brand's collections stay together, a new one goes at the end of the group, and everything after the group moves along. Collections with no Sort order number are left out of the website list on purpose, so they are only changed if you tick them below.</p>
+    <div class="row">
+      <button class="btn secondary" onclick="loadOrder()">↻ Check order</button>
+      <label class="chk"><input type="checkbox" id="ordGaps" onchange="loadOrder()"> Close gaps left by deleted collections</label>
+      <label class="chk"><input type="checkbox" id="ordDry" checked> Dry run</label>
+      <button class="btn" id="ordBtn" onclick="applyOrder()">Apply order</button>
+      <button class="btn danger hidden" id="ordStop" onclick="stopRun()">■ Stop</button>
+    </div>
+    <div class="status" id="ordStatus"></div>
+    <div class="scroll"><table><thead><tr><th>Collection</th><th>Sort order</th><th>Brand</th><th>What happens</th></tr></thead><tbody id="ordRows"></tbody></table></div>
+    <div id="ordCands" class="hidden" style="margin-top:10px"></div>
+    <div class="scroll"><table><tbody id="ordLog"></tbody></table></div>
+  </div>
+
   <!-- 6. Runs & undo -->
   <div class="card">
     <div class="card-title"><span class="num">6</span> Runs, logs &amp; undo</div>
@@ -277,6 +295,7 @@ async function findBrand() {
 async function loadBrand(id, info) {
   brandId = id; $('brandChoices').innerHTML = '';
   $('c5').classList.remove('off');   // step 5 reads straight from Shopify — usable while the export loads (or if it fails)
+  $('c7').classList.remove('off');
   setStatus('brandStatus', `Brand ${info ? info.vendor + ' ' : ''}(CFS ID ${id}) — getting the export from CFS…`);
   $('loadBar').classList.remove('hidden'); $('findBtn').disabled = true;
   try {
@@ -491,7 +510,7 @@ const HOMELESS = c => c.kind === 'category' && c.withoutHome ? `<div class="warn
 function colRow(c) {
   const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
   return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
-    <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<b>${esc(c.title)}</b>${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand added to the name</div>` : ''}</td>
+    <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<b>${esc(c.title)}</b>${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand code added to the name</div>` : ''}</td>
     <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}${HOMELESS(c)}</td></tr>`;
 }
 function rangeImgText(ri, extra = '') {
@@ -641,7 +660,46 @@ async function runPublish() {
 }
 
 // ── 6. Runs ──
-const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published' };
+const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published', order: 'Collection order' };
+
+// ── 5b. Collection order ──
+async function loadOrder() {
+  const id = session?.brand?.id || brandId;
+  if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
+  const extra = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
+  setStatus('ordStatus', 'Checking the collections in Shopify…');
+  try {
+    const r = await fetch(`${API}/order/plan?brandId=${id}&closeGaps=${$('ordGaps').checked ? 1 : 0}&extra=${encodeURIComponent(extra.join(','))}`);
+    const j = await r.json(); if (!r.ok) throw new Error(j.error);
+    const b = j.block;
+    $('ordRows').innerHTML = j.changes.map(c => `<tr><td>${esc(c.title)}</td><td>${c.placed ? '<span class="muted">none</span>' : esc(c.from)} → <b>${esc(c.to)}</b></td>
+      <td>${c.brandTo !== c.brandFrom ? `${esc(c.brandFrom || 'none')} → <b>${esc(c.brandTo)}</b>` : esc(c.brandTo || '')}</td>
+      <td class="small">${c.placed ? 'Gets a number at the end of the brand group' : 'Moves to make room / close a gap'}</td></tr>`).join('') || '<tr><td class="muted" colspan="4">Nothing to change — the order is already right.</td></tr>';
+    setStatus('ordStatus', `${j.vendor}: ${b.count ? `${b.count} collection(s) numbered ${b.start}–${b.end}` : 'no numbered collections yet'}. ${j.changes.length} change(s) would be made.${j.notices.length ? '\n' + j.notices.join('\n') : ''}`, 'ok');
+    const cand = (arr, title, help) => arr.length ? `<details ${title.startsWith('This brand') ? 'open' : ''}><summary><b>${title}</b> <span class="muted small">(${arr.length})</span></summary><p class="help small">${help}</p>
+      ${arr.map(c => `<label class="chk" style="display:block"><input type="checkbox" class="ordSel" value="${esc(c.id)}" ${extra.includes(c.id) ? 'checked' : ''} onchange="loadOrder()"> ${esc(c.title)}</label>`).join('')}</details>` : '';
+    const html = cand(j.candidates.brand, 'This brand\'s collections with no sort order', 'Probably added by hand. Tick the ones that should appear on the website list: they go at the end of this brand\'s group.')
+      + cand(j.candidates.others, 'Other collections with no sort order', 'Not linked to a brand. Left alone unless you tick them: ticked ones are added after the very last collection.');
+    $('ordCands').innerHTML = html; $('ordCands').classList.toggle('hidden', !html);
+  } catch (e) { setStatus('ordStatus', e.message, 'err'); }
+}
+async function applyOrder() {
+  const id = session?.brand?.id || brandId;
+  if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
+  const dryRun = $('ordDry').checked;
+  if (!dryRun && !confirm('Change the Sort order / Brand of these collections in Shopify?')) return;
+  const extraIds = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
+  $('ordBtn').disabled = true; $('ordStop').classList.remove('hidden'); $('ordLog').innerHTML = '';
+  try {
+    await stream(`${API}/order/apply`, { brandId: id, closeGaps: $('ordGaps').checked, extraIds, dryRun }, ev => {
+      if (ev.type === 'item') { setStatus('ordStatus', `${ev.done} / ${ev.total}`); $('ordLog').insertAdjacentHTML('beforeend', `<tr><td>${esc(ev.title)}</td><td><span class="tag t-${ev.status}">${ev.status}</span></td><td class="small">${esc(ev.result)}</td></tr>`); }
+      else if (ev.type === 'error') setStatus('ordStatus', ev.message, 'err');
+      else if (ev.type === 'done') setStatus('ordStatus', ev.nothing ? 'Nothing to change.' : ev.dryRun ? 'Dry run finished — nothing changed. Untick Dry run to apply.' : `Done. Run ${ev.runId} saved (CSV log and Undo in step 6).`, 'ok');
+    });
+    if (!dryRun) loadOrder();
+  } catch (e) { setStatus('ordStatus', e.message, 'err'); }
+  $('ordBtn').disabled = false; $('ordStop').classList.add('hidden');
+}
 async function loadRuns() {
   try {
     if (brandId) {

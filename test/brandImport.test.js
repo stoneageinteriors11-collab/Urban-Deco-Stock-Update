@@ -202,14 +202,14 @@ t('collections: range smart (tag = brand range), brand-category smart (tag + ven
   // range name owned by another brand → brand appended
   const store2 = [...store, { id: 'gid://shopify/Collection/2', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: false, tags: [], vendors: [] }];
   const cols2 = B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store2, rangeOwners: new Map([[B.normTitle('Urban Deco Solana'), new Set(['Urban Deco'])]]) });
-  assert.strictEqual(cols2.find(c => c.kind === 'range').title, 'Urban Deco Solana Kelston House');
+  assert.strictEqual(cols2.find(c => c.kind === 'range').title, 'Urban Deco KH Solana');
   // our range already exists as a smart collection on our range tag → found, not created again
   const store3 = [...store, { id: 'gid://shopify/Collection/3', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: bed.range }] }];
   const r3 = B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store3 }).find(c => c.kind === 'range');
   assert.strictEqual(r3.status, 'exists'); assert.strictEqual(r3.ticked, false);
   // same title, but smart on ANOTHER brand's tag → brand appended
   const store4 = [...store, { id: 'gid://shopify/Collection/4', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Livingfurn Solana' }] }];
-  assert.strictEqual(B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store4 }).find(c => c.kind === 'range').title, 'Urban Deco Solana Kelston House');
+  assert.strictEqual(B.planCollections(products, { vendor: 'Kelston House', code: 'KH', store: store4 }).find(c => c.kind === 'range').title, 'Urban Deco KH Solana');
 });
 
 // ── Existing collection rules (real store rules) ──
@@ -262,6 +262,43 @@ t('export photos turned into feed records only for products missing from the fee
   assert(recs.get('642060').mainImage);
   assert.strictEqual(recs.get('642060').fromExport, true);
   assert.strictEqual(B.exportPhotoRecords(bed, fixes.get(bed.handle), []).size, 0);
+});
+
+// ── Collection sort order + brand ──
+const col = (title, sort, extra = {}) => ({ id: 'c-' + title, title, sortOrder: sort == null ? null : String(sort), brand: sort == null ? null : 'Urban Deco', tags: [], vendors: [], record: null, ...extra });
+const VEN = ['Kelston House', 'Modum'];
+const rec = (v, kind = 'range') => ({ vendor: v, kind, runId: 'run-1' });
+t('sort order is compared as a number, not text', () => {
+  assert.strictEqual(B.sortNum(col('a', 99)), 99); assert.strictEqual(B.sortNum(col('a', null)), null); assert.strictEqual(B.sortNum({ sortOrder: 'abc' }), null);
+  const cols = [col('x', 99, { tags: ['Kelston House X'] }), col('y', 100, { tags: ['Kelston House Y'] }), col('n', null, { record: rec('Kelston House') })];
+  assert.strictEqual(B.sortPlan(cols, 'Kelston House', VEN).changes[0].to, 101);
+});
+t('a brand with no block yet continues after the store highest, ranges first then brand + category, A-Z', () => {
+  const cols = [col('Old', 322), col('Z range', null, { record: rec('Kelston House') }), col('A cat', null, { record: rec('Kelston House', 'brand-category') }), col('A range', null, { record: rec('Kelston House') })];
+  const p = B.sortPlan(cols, 'Kelston House', VEN);
+  assert.deepStrictEqual(p.changes.map(c => [c.title, c.to, c.brandTo]), [['A range', 323, 'Urban Deco'], ['Z range', 324, 'Urban Deco'], ['A cat', 325, 'Urban Deco']]);
+  assert(p.notices.length);
+});
+t('a new range joins the END of the brand block and everything after the block moves along', () => {
+  const cols = [col('Before', 5), col('K1', 299, { record: rec('Kelston House') }), col('K2', 300, { record: rec('Kelston House') }), col('K3', 305, { tags: ['Kelston House K3'] }),
+    col('After1', 306), col('After2', 320), col('Modum new', null, { record: rec('Modum') }), col('K new', null, { record: rec('Kelston House') })];
+  const p = B.sortPlan(cols, 'Kelston House', VEN);
+  assert.deepStrictEqual(p.changes.map(c => [c.title, c.from, c.to]), [['K new', null, 306], ['After1', '306', 307], ['After2', '320', 321]]);
+  assert.deepStrictEqual(p.block, { count: 3, start: 299, end: 305, newEnd: 306 });
+});
+t('gaps are only closed when asked, and not when other collections sit inside the block', () => {
+  const cols = [col('K1', 10, { record: rec('Kelston House') }), col('K2', 14, { record: rec('Kelston House') }), col('After', 20)];
+  assert.strictEqual(B.sortPlan(cols, 'Kelston House', VEN).changes.length, 0);
+  const closed = B.sortPlan(cols, 'Kelston House', VEN, { closeGaps: true });
+  assert.deepStrictEqual(closed.changes.map(c => [c.title, c.to]), [['K2', 11], ['After', 17]]);
+  const inside = B.sortPlan([...cols, col('Between', 12)], 'Kelston House', VEN, { closeGaps: true });
+  assert.strictEqual(inside.changes.length, 0); assert(/Gaps left/.test(inside.notices[0]));
+});
+t('collections with no number are only placed when the app made them or staff tick them', () => {
+  const cols = [col('K1', 10, { record: rec('Kelston House') }), col('Hidden', null, { tags: ['Kelston House Hidden'] }), col('Loose', null)];
+  assert.strictEqual(B.sortPlan(cols, 'Kelston House', VEN).changes.length, 0);
+  const p = B.sortPlan(cols, 'Kelston House', VEN, { extraIds: ['c-Hidden', 'c-Loose'] });
+  assert.deepStrictEqual(p.changes.map(c => [c.title, c.to]), [['Hidden', 11], ['Loose', 12]]);
 });
 
 console.log(`\nbrandImport: ${n} passed`);

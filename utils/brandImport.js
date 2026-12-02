@@ -351,8 +351,8 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
         };
         let title = `Urban Deco ${short}`;
         const ex = byTitle.get(normTitle(title));
-        const clash = !!ex && !owned(ex);   // name taken by another brand's range → add the brand ("Urban Deco Toulon Eleonora")
-        if (clash) title = `Urban Deco ${short} ${vendor}`;
+        const clash = !!ex && !owned(ex);   // name taken by another brand's range → add the brand code, like the store's own ("Urban Deco LT Roma")
+        if (clash) title = `Urban Deco ${code} ${short}`;
         const ex2 = byTitle.get(normTitle(title)) || store.find(ours) || null;
         add(`rg:${normTitle(title)}`, () => ({ key: `rg:${normTitle(title)}`, kind: 'range', group: 'range', title: ex2 ? ex2.title : title, cfsRange: p.range,
           clashWith: clash ? ex.title : null,
@@ -751,7 +751,75 @@ function toCsv(rows, cols) {
   return [cols.join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\n');
 }
 
+// ── Collection sort order + brand label (the website's /collections page uses custom.sort_order + custom.brand) ──
+const COLLECTION_BRAND = 'Urban Deco';
+const SORT_MF = { namespace: 'custom', key: 'sort_order', type: 'single_line_text_field' };
+const BRAND_MF = { namespace: 'custom', key: 'brand', type: 'single_line_text_field' };
+/** The store keeps the sort order as TEXT ("109"): always compare as a number. null = no usable number. */
+const sortNum = c => { const t = String(c?.sortOrder ?? '').trim(); return /^\d+$/.test(t) && Number(t) > 0 ? Number(t) : null; };
+/** Which supplier brand (vendor) a store collection belongs to — from the import marker, a vendor rule, or a "{Brand} …" tag rule */
+function collectionVendor(c, vendors) {
+  if (c.record?.vendor) return c.record.vendor;
+  const low = x => String(x || '').toLowerCase();
+  for (const v of c.vendors || []) { const hit = vendors.find(x => low(x) === low(v)); if (hit) return hit; }
+  for (const t of c.tags || []) { const hit = vendors.find(x => low(t).startsWith(low(x) + ' ')); if (hit) return hit; }
+  return null;
+}
+const collectionKind = c => c.record?.kind || ((c.vendors || []).length ? 'brand-category' : 'range');
+/**
+ * Work out the sort numbers so a brand's collections stay together:
+ *  - the brand's existing collections keep their numbers (or are made gap-free with closeGaps);
+ *  - collections the app made for the brand (or ones staff tick in extraIds) that have no number go at the END of the
+ *    brand's block (ranges first, then brand + category ones, each A–Z); everything numbered after the block moves along;
+ *  - brand with no block yet: the numbers continue after the store's highest;
+ *  - ticked collections that belong to no known brand go after everything, with no shifting.
+ * Returns { changes:[{id,key,title,from,to,brandFrom,brandTo,placed}], notices, block }.
+ */
+function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [] } = {}) {
+  const extra = new Set(extraIds);
+  const title = c => String(c.title || '');
+  const byOrder = (a, b) => sortNum(a) - sortNum(b) || title(a).localeCompare(title(b));
+  const kindRank = c => (collectionKind(c) === 'range' ? 0 : 1);
+  const byPlace = (a, b) => kindRank(a) - kindRank(b) || title(a).localeCompare(title(b));
+  const numbered = cols.filter(c => sortNum(c) != null);
+  const mine = new Set(cols.filter(c => collectionVendor(c, vendors) === vendor));
+  const block = [...mine].filter(c => sortNum(c) != null).sort(byOrder);
+  const unnumbered = cols.filter(c => sortNum(c) == null && ((c.id && extra.has(c.id)) || c.record?.vendor === vendor));
+  const inBlock = unnumbered.filter(c => mine.has(c)).sort(byPlace);
+  const atEnd = unnumbered.filter(c => !mine.has(c)).sort((a, b) => title(a).localeCompare(title(b)));
+  const notices = [];
+  const storeMax = Math.max(0, ...numbered.map(sortNum));
+  const start = block.length ? sortNum(block[0]) : storeMax + 1;
+  const end = block.length ? sortNum(block[block.length - 1]) : storeMax;
+  const to = new Map();
+  if (block.length && closeGaps) {
+    const between = numbered.filter(c => !mine.has(c) && sortNum(c) > start && sortNum(c) < end);
+    if (between.length) notices.push(`Gaps left as they are: ${between.length} other collection(s) sit inside this brand's range (e.g. "${title(between[0])}").`);
+    else block.forEach((c, i) => to.set(c, start + i));
+  }
+  for (const c of block) if (!to.has(c)) to.set(c, sortNum(c));
+  const last = block.length ? Math.max(...block.map(c => to.get(c))) : storeMax;
+  inBlock.forEach((c, i) => to.set(c, last + 1 + i));
+  const newEnd = last + inBlock.length;
+  const delta = block.length ? newEnd - end : 0;
+  if (delta) for (const c of numbered) if (!mine.has(c) && sortNum(c) > end) to.set(c, sortNum(c) + delta);
+  const maxFinal = Math.max(0, newEnd, ...numbered.map(c => to.has(c) ? to.get(c) : sortNum(c)));
+  atEnd.forEach((c, i) => to.set(c, maxFinal + 1 + i));
+  if (!block.length && inBlock.length) notices.push('No existing collections of this brand were found, so its collections are numbered after the store\'s highest sort order.');
+  const changes = [];
+  for (const [c, n] of to) {
+    const from = sortNum(c), placed = from == null;
+    const brandTo = placed || !String(c.brand || '').trim() ? COLLECTION_BRAND : c.brand;
+    const brandChanged = brandTo !== (c.brand ?? null);
+    if (!placed && n === from && !brandChanged) continue;
+    changes.push({ id: c.id, key: c.key || null, title: title(c), from: c.sortOrder ?? null, to: n, brandFrom: c.brand ?? null, brandTo, placed });
+  }
+  changes.sort((a, b) => (b.placed - a.placed) || a.to - b.to);
+  return { vendor, changes, notices, block: { count: block.length, start: block.length ? start : null, end: block.length ? end : null, newEnd: inBlock.length || block.length ? newEnd : null } };
+}
+
 module.exports = {
+  COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
   isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
