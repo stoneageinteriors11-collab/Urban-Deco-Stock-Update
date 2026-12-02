@@ -192,6 +192,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <div class="row">
       <button class="btn secondary" onclick="loadReview()">↻ Load drafts</button>
       <label class="chk"><input type="checkbox" id="revAll" onchange="document.querySelectorAll('.revSel').forEach(c=>c.checked=this.checked)"> Select all</label>
+      <button class="btn secondary small" onclick="selectDraftsOnly()" title="Ticks only the products that are still Draft; Active ones are unticked">Select drafts only</button>
       <label class="chk"><input type="checkbox" id="actDry" checked> Dry run</label>
       <button class="btn" onclick="runActivate()">Set selected to Active</button>
       <button class="btn secondary" onclick="retryPhotos()">Retry photos for selected</button>
@@ -651,7 +652,7 @@ async function loadReview() {
   try {
     const r = await fetch(`${API}/review?brandId=${id}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
     setLiveCounts(j.products);
-    $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}"></td>
+    $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}" data-status="${esc(p.status)}"></td>
       <td><a target="_blank" href="${esc(p.adminUrl)}">${esc(p.title)}</a><div class="muted small">${esc(p.handle)} · ${esc(p.createdAt.slice(0, 10))}</div></td>
       <td><span class="tag t-${p.status === 'ACTIVE' ? 'ok' : 'dry_run'}">${esc(p.status)}</span></td><td>${p.photos ?? ''}</td><td>${p.stock ?? ''}</td>
       <td><input type="checkbox" ${p.checked ? 'checked' : ''} onchange="setChecked('${esc(p.id)}', this.checked, this)"></td></tr>`).join('') || '<tr><td class="muted">No imported products for this brand yet</td></tr>';
@@ -661,6 +662,12 @@ async function loadReview() {
 async function setChecked(id, on, el) {
   try { await post(`${API}/review/checked`, { productId: id, checked: on }); el.closest('tr').querySelector('.revSel').dataset.checked = on; }
   catch (e) { el.checked = !on; setStatus('revStatus', e.message, 'err'); }
+}
+function selectDraftsOnly() {
+  const rows = [...document.querySelectorAll('.revSel')];
+  rows.forEach(c => { c.checked = c.dataset.status === 'DRAFT'; });
+  $('revAll').checked = false;
+  setStatus('revStatus', rows.filter(c => c.checked).length + ' Draft product(s) ticked, ' + rows.filter(c => c.dataset.status !== 'DRAFT').length + ' Active left unticked.');
 }
 const selectedReview = () => [...document.querySelectorAll('.revSel:checked')];
 async function runActivate() {
