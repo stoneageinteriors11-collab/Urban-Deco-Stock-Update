@@ -184,6 +184,10 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
       <button class="btn danger hidden" id="createStop" onclick="stopRun()">■ Stop</button>
     </div>
     <div class="status" id="createStatus"></div>
+    <div class="row">
+      <button class="btn secondary small hidden" id="createCsv" onclick="downloadCsv('create')">⬇ Download CSV (this batch)</button>
+      <button class="btn secondary small hidden" id="holdersBtn" onclick="selectHolders()" title="Skipped products are already in the store, often as a colour of another product. This ticks those Drafts in step 5.">Select the Drafts that already hold the skipped ones (step 5)</button>
+    </div>
     <div class="bar"><div id="createBar"></div></div>
     <div class="scroll"><table><thead><tr><th>Product</th><th>Result</th><th>Details</th></tr></thead><tbody id="createLog"></tbody></table></div>
   </div>
@@ -202,6 +206,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     </div>
     <div class="prog" id="revProg"></div>
     <div class="status" id="revStatus"></div>
+    <button class="btn secondary small hidden" id="reviewCsv" onclick="downloadCsv('review')">⬇ Download CSV (last run)</button>
     <div class="scroll"><table><thead><tr><th></th><th>Product</th><th>Status</th><th>Photos</th><th>Stock</th><th>Checked</th></tr></thead><tbody id="revRows"></tbody></table></div>
     <h3 style="margin-top:16px;font-size:14px">Collections created by imports</h3>
     <div class="row" style="margin-top:6px">
@@ -212,6 +217,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     </div>
     <div class="prog" id="pubProg"></div>
     <div class="status" id="pubStatus"></div>
+    <button class="btn secondary small hidden" id="publishCsv" onclick="downloadCsv('publish')">⬇ Download CSV (last run)</button>
     <div class="scroll"><table><tbody id="pubRows"></tbody></table></div>
     <p class="help small" style="margin-top:10px">After going live, run the brand's <a href="/brands.html">product codes</a> step and the <a href="/image-sync.html">Image Sync</a> check as usual.</p>
   </div>
@@ -287,6 +293,37 @@ function setProg(id, verb, dryRun, n, total, ok, skipped, failed) {
   $(id).textContent = (dryRun ? 'Dry run: ' : '') + ok + ' ' + verb + ' · ' + Math.max(0, total - n) + ' left' + (skipped ? ' · ' + skipped + ' skipped' : '') + (failed ? ' · ' + failed + ' failed' : '') + ' (' + n + ' of ' + total + ' done)';
 }
 function scrollLog(id) { const el = $(id); el.scrollTop = el.scrollHeight; }
+// CSV of what the last run in a step showed (dry runs too). Step 6 keeps the saved logs of live runs.
+const csvData = { create: [], review: [], publish: [] };
+function csvReset(k) { csvData[k] = []; $(k + 'Csv').classList.add('hidden'); }
+function csvAdd(k, row) { csvData[k].push(row); $(k + 'Csv').classList.remove('hidden'); }
+function csvText(rows) {
+  const cols = ['name', 'status', 'message', 'dryRun'];
+  const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };
+  return [cols.join(','), ...rows.map(r => cols.map(c => cell(r[c])).join(','))].join('\n');
+}
+function downloadCsv(k) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([String.fromCharCode(65279) + csvText(csvData[k])], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'import-' + { create: 'drafts', review: 'set-active', publish: 'publish-collections' }[k] + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+// Products skipped as "already in the store": tick the Draft products that hold them, ready to set Active in step 5
+let skippedHolders = new Set();
+async function selectHolders() {
+  await loadReview();
+  const found = new Set(); let drafts = 0, active = 0;
+  document.querySelectorAll('.revSel').forEach(c => {
+    const mine = skippedHolders.has(c.dataset.handle);
+    c.checked = mine && c.dataset.status === 'DRAFT';
+    if (mine) { found.add(c.dataset.handle); if (c.checked) drafts++; else active++; }
+  });
+  $('revAll').checked = false;
+  const missing = [...skippedHolders].filter(h => !found.has(h));
+  setStatus('revStatus', drafts + ' Draft product(s) ticked that already hold the skipped ones' + (active ? ' · ' + active + ' already Active' : '')
+    + (missing.length ? ' · ' + missing.length + ' not made by this import (open them in Shopify): ' + missing.join(', ') : '') + '. Now press "Set selected to Active".');
+  $('c5').scrollIntoView({ behavior: 'smooth' });
+}
 async function stopRun() { if (runId) await post(`${API}/stop`, { runId }); }
 
 // ── 1. Brand ──
@@ -314,6 +351,8 @@ function resetLiveView() {
   $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
   $('ordGaps').checked = false; $('ordDry').checked = true;
   liveCounts = null;
+  for (const k of ['create', 'review', 'publish']) csvReset(k);
+  skippedHolders = new Set(); $('holdersBtn').classList.add('hidden');
   for (const id of ['revAll', 'pubAll']) $(id).checked = false;
 }
 async function loadBrand(id, info) {
@@ -649,10 +688,16 @@ async function runCreate() {
   if (!dryRun && !confirm(`Create ${handles.length} product(s) as Draft in Shopify?`)) return;
   $('createBtn').disabled = true; $('createStop').classList.remove('hidden'); $('createLog').innerHTML = ''; $('createBar').style.width = '0';
   setStatus('createStatus', dryRun ? 'Dry run: checking products and photos…' : 'Creating…');
+  csvReset('create'); skippedHolders = new Set(); $('holdersBtn').classList.add('hidden');
   try {
     await stream(`${API}/create`, { sessionId: session.sessionId, handles, dryRun, parallel: Math.min(5, Math.max(1, Number($('parallel').value) || 5)), skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
       if (ev.type === 'status') setStatus('createStatus', ev.message);
       else if (ev.type === 'product') {
+        csvAdd('create', { name: ev.handle, status: ev.status, message: ev.message, dryRun: dryRun ? 'yes' : 'no' });
+        if (ev.holders) {
+          ev.holders.forEach(h => skippedHolders.add(h)); $('holdersBtn').classList.remove('hidden');
+          const r = plan.rows.find(x => x.handle === ev.handle); if (r && r.status !== 'created') { r.status = 'in-store'; selected.delete(ev.handle); renderStats(); }
+        }
         $('createBar').style.width = Math.round(ev.done / ev.total * 100) + '%';
         setStatus('createStatus', `${ev.done} / ${ev.total} — ${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}`);
         const thumbs = (ev.photos || []).map(p => `<div class="x"><img loading="lazy" src="${esc(thumb(p.src))}" title="${esc(p.alt)}"><span>${esc(p.alt || '')}</span></div>`).join('');
@@ -683,7 +728,7 @@ async function loadReview() {
   try {
     const r = await fetch(`${API}/review?brandId=${id}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
     setLiveCounts(j.products);
-    $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}" data-status="${esc(p.status)}"></td>
+    $('revRows').innerHTML = j.products.map(p => `<tr><td><input type="checkbox" class="revSel" value="${esc(p.id)}" data-checked="${p.checked}" data-status="${esc(p.status)}" data-handle="${esc(p.handle)}"></td>
       <td><a target="_blank" href="${esc(p.adminUrl)}">${esc(p.title)}</a><div class="muted small">${esc(p.handle)} · ${esc(p.createdAt.slice(0, 10))}</div></td>
       <td><span class="tag t-${p.status === 'ACTIVE' ? 'ok' : 'dry_run'}">${esc(p.status)}</span></td><td>${p.photos ?? ''}</td><td>${p.stock ?? ''}</td>
       <td><input type="checkbox" ${p.checked ? 'checked' : ''} onchange="setChecked('${esc(p.id)}', this.checked, this)"></td></tr>`).join('') || '<tr><td class="muted">No imported products for this brand yet</td></tr>';
@@ -707,10 +752,10 @@ async function runActivate() {
   const unchecked = sel.filter(c => c.dataset.checked !== 'true').length;
   if (!dryRun && !confirm(`Set ${sel.length} product(s) to Active — customers will see them.${unchecked ? `\n\n${unchecked} of them are NOT ticked as checked yet.` : ''}`)) return;
   const lines = []; const tot = sel.length; let okN = 0, skN = 0, erN = 0; const verb = dryRun ? 'would be made active' : 'made active';
-  setProg('revProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('revStatus', '');
+  setProg('revProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('revStatus', ''); csvReset('review');
   try {
     await stream(`${API}/activate`, { productIds: sel.map(c => c.value), dryRun }, ev => {
-      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.title || ev.productId} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('revProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('revStatus', lines.join('\n')); scrollLog('revStatus'); }
+      if (ev.type === 'product') { csvAdd('review', { name: ev.title || ev.handle || ev.productId, status: ev.status, message: ev.message, dryRun: dryRun ? 'yes' : 'no' }); lines.push(`${ev.status}: ${ev.title || ev.productId} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('revProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('revStatus', lines.join('\n')); scrollLog('revStatus'); }
       else if (ev.type === 'error') setStatus('revStatus', ev.message, 'err');
       else if (ev.type === 'done') { setStatus('revStatus', `${ev.dryRun ? 'Dry run — nothing changed. ' : `Done (run ${ev.runId || '-'}, undo in step 6). `}${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}\n` + lines.join('\n'), 'ok'); scrollLog('revStatus'); if (!ev.dryRun) loadReview(); }
     });
@@ -719,10 +764,10 @@ async function runActivate() {
 async function retryPhotos() {
   const sel = selectedReview(); if (!sel.length) return setStatus('revStatus', 'Select products first', 'err');
   if (!confirm(`Re-run Image Sync for ${sel.length} product(s)?`)) return;
-  const lines = [];
+  const lines = []; csvReset('review');
   try {
     await stream(`${API}/retry-photos`, { sessionId: session?.sessionId, productIds: sel.map(c => c.value), skipWhiteBg: $('skipWhite').checked, skipNonSquare: $('skipSquare').checked }, ev => {
-      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.handle || ev.productId} — ${ev.message}`); setStatus('revStatus', lines.join('\n')); }
+      if (ev.type === 'product') { csvAdd('review', { name: ev.handle || ev.productId, status: ev.status, message: ev.message, dryRun: 'no' }); lines.push(`${ev.status}: ${ev.handle || ev.productId} — ${ev.message}`); setStatus('revStatus', lines.join('\n')); }
       else if (ev.type === 'error') setStatus('revStatus', ev.message, 'err');
       else if (ev.type === 'done') { setStatus('revStatus', 'Photos retried:\n' + lines.join('\n'), 'ok'); loadReview(); }
     });
@@ -744,10 +789,10 @@ async function runPublish() {
   const dryRun = $('pubDry').checked;
   if (!dryRun && !confirm(`Publish ${ids.length} collection(s) on the website and other channels?`)) return;
   const lines = []; const tot = ids.length; let okN = 0, skN = 0, erN = 0; const verb = dryRun ? 'would be published' : 'published';
-  setProg('pubProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('pubStatus', '');
+  setProg('pubProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('pubStatus', ''); csvReset('publish');
   try {
     await stream(`${API}/publish-collections`, { collectionIds: ids, dryRun }, ev => {
-      if (ev.type === 'collection') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('pubProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('pubStatus', lines.join('\n')); scrollLog('pubStatus'); }
+      if (ev.type === 'collection') { csvAdd('publish', { name: ev.title, status: ev.status, message: ev.message, dryRun: dryRun ? 'yes' : 'no' }); lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('pubProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('pubStatus', lines.join('\n')); scrollLog('pubStatus'); }
       else if (ev.type === 'error') setStatus('pubStatus', ev.message, 'err');
       else if (ev.type === 'done') setStatus('pubStatus', `${ev.dryRun ? 'Dry run — nothing changed.' : `Done (run ${ev.runId || '-'}, undo in step 6).`}\n` + lines.join('\n'), 'ok');
     });

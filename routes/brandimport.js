@@ -883,9 +883,9 @@ router.post('/create', async (req, res) => {
           if (taken.length) throw Object.assign(new Error(`Same SKU (${taken.join(', ')}) as another product in this batch — not created`), { skip: true });
           mine.forEach(x => claimed.add(x));
           const ex = await existing(client, { handles: [h], skus: B.ownSkus(p) });
-          if (ex.handles.has(h)) throw Object.assign(new Error('Already in the store (same handle) — not created'), { skip: true });
+          if (ex.handles.has(h)) throw Object.assign(new Error('Already in the store (same handle) — not created'), { skip: true, holders: [h] });
           const hit = B.ownSkus(p).filter(x => ex.skus.has(x));
-          if (hit.length) throw Object.assign(new Error(`Already in the store (SKU ${hit.join(', ')} on ${ex.skus.get(hit[0]).handle}) — not created`), { skip: true });
+          if (hit.length) throw Object.assign(new Error(`Already in the store (SKU ${hit.join(', ')} on ${ex.skus.get(hit[0]).handle}) — not created`), { skip: true, holders: [...new Set(hit.map(x => ex.skus.get(x).handle))] });
           if (!extra.size && missing.length && missing.length === new Set(p.variants.map(v => B.parseSku(v.sku)?.cfsId)).size) {
             throw Object.assign(new Error('No photos in the CFS feed, the backup gallery file or the export file — not created'), { skip: true });
           }
@@ -921,7 +921,7 @@ router.post('/create', async (req, res) => {
           s.plan.rows = s.plan.rows.map(r => (r.handle === h ? { ...r, status: 'created', include: false, productId: product.id } : r));
         }
       } catch (e) {
-        if (e.skip) { counts.skipped++; line.status = 'skipped'; line.message = e.message; }
+        if (e.skip) { counts.skipped++; line.status = 'skipped'; line.message = e.message; if (e.holders) line.holders = e.holders; }
         else { counts.failed++; line.status = 'error'; line.message = e.message; logRunError('brand import: create', at, e); }
       }
       run.log.push({ handle: line.handle, title: line.title, status: line.status, message: line.message, productId: line.productId || '', photoSource: line.photoSource || '' });

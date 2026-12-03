@@ -293,6 +293,7 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       const { last, evs } = await sse('/create', { sessionId, handles: [bed.handle], dryRun: false });
       assert.strictEqual(last.counts.skipped, 1, JSON.stringify(last));
       assert(/Already in the store \(SKU UD-642060-17484153 on someone-else\)/.test(evs.find(e => e.type === 'product').message));
+      assert.deepStrictEqual(evs.find(e => e.type === 'product').holders, ['someone-else'], 'which product already holds it');
       assert.strictEqual(shop.sets.length, 0);
       shop.products = shop.products.filter(p => p.handle !== 'someone-else');
     });
