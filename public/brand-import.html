@@ -149,7 +149,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
   <div class="card off" id="c3">
     <div class="card-title"><span class="num">3</span> Collections</div>
     <p class="help">Category names become <b>tags</b>, so the existing smart collections pick the products up by themselves (checked against each collection's real rules).
-      Ranges become <b>Urban Deco {Range}</b> (smart: tag = "{Brand} {Range}", like the other brands). Brand + category groups become <b>Urban Deco {code} {Category}</b> (smart: tag + vendor).
+      Ranges become <b>Urban Deco {Range}</b> (smart: tag = "{Brand} {Range}", like the other brands). Category-style CFS ranges (Assorted, Armchairs…) become <b>Urban Deco {code} {CFS range}</b> (smart: tag = the CFS range). One CFS range = one collection.
       New collections are created <b>unpublished</b>. Seasonal / sale names are never used. Unticked NEW category names are only needed for products marked "no category collection".</p>
     <div class="rimg">
       <b>Range pictures</b> <span class="muted small">— upload the CFS ranges export (ranges_export_….csv). New range collections get their CFS range picture (600×600, like your other ranges). Upload it again after the app restarts.</span>
@@ -166,6 +166,17 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     </div>
     <div class="status" id="colStatus"></div>
     <div class="scroll"><table><tbody id="colLog"></tbody></table></div>
+    <h3 style="font-size:14px;margin:18px 0 4px">Match collections to CFS</h3>
+    <p class="help">Checks this brand's collections made by the import against the CFS ranges in the export file: creates missing ones, fixes rules and <b>deletes the extra category collections</b> (their old address is redirected if they were published). Collections not made by the import and all products are left alone. Run the planner on the whole brand export first. Undo is in step 6.</p>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="matchDry" checked> Dry run</label>
+      <label class="chk"><input type="checkbox" id="matchPub" checked> Publish the new ones if the deleted ones were published</label>
+      <button class="btn" id="matchBtn" onclick="runMatch()">⇄ Match collections to CFS</button>
+      <button class="btn danger hidden" id="matchStop" onclick="stopRun()">■ Stop</button>
+      <button class="btn secondary small hidden" id="matchCsv" onclick="downloadCsv('match')">⬇ Download CSV</button>
+    </div>
+    <div class="status" id="matchStatus"></div>
+    <div class="scroll"><table><tbody id="matchLog"></tbody></table></div>
   </div>
 
   <!-- 4. Create products -->
@@ -294,7 +305,7 @@ function setProg(id, verb, dryRun, n, total, ok, skipped, failed) {
 }
 function scrollLog(id) { const el = $(id); el.scrollTop = el.scrollHeight; }
 // CSV of what the last run in a step showed (dry runs too). Step 6 keeps the saved logs of live runs.
-const csvData = { create: [], review: [], publish: [] };
+const csvData = { create: [], review: [], publish: [], match: [] };
 function csvReset(k) { csvData[k] = []; $(k + 'Csv').classList.add('hidden'); }
 function csvAdd(k, row) { csvData[k].push(row); $(k + 'Csv').classList.remove('hidden'); }
 function csvText(rows) {
@@ -305,7 +316,7 @@ function csvText(rows) {
 function downloadCsv(k) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([String.fromCharCode(65279) + csvText(csvData[k])], { type: 'text/csv;charset=utf-8' }));
-  a.download = 'import-' + { create: 'drafts', review: 'set-active', publish: 'publish-collections' }[k] + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+  a.download = 'import-' + { create: 'drafts', review: 'set-active', publish: 'publish-collections', match: 'match-collections' }[k] + '-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 // Products skipped as "already in the store": tick the Draft products that hold them, ready to set Active in step 5
@@ -351,7 +362,8 @@ function resetLiveView() {
   $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
   $('ordGaps').checked = false; $('ordDry').checked = true;
   liveCounts = null;
-  for (const k of ['create', 'review', 'publish']) csvReset(k);
+  for (const k of ['create', 'review', 'publish', 'match']) csvReset(k);
+  $('matchLog').innerHTML = ''; setStatus('matchStatus', ''); $('matchDry').checked = true;
   skippedHolders = new Set(); $('holdersBtn').classList.add('hidden');
   for (const id of ['revAll', 'pubAll']) $(id).checked = false;
 }
@@ -657,6 +669,31 @@ async function runCollections() {
   $('colBtn').disabled = false; $('colStop').classList.add('hidden');
 }
 async function refreshPlan() { await runPlan(); }
+// One CFS range = one collection
+async function runMatch() {
+  if (!plan) return setStatus('matchStatus', 'Run the planner first', 'err');
+  const dryRun = $('matchDry').checked;
+  if (!dryRun && !confirm('Match this brand\'s collections to CFS? Extra category collections made by the import are DELETED (Undo in step 6). Do a dry run first.')) return;
+  $('matchBtn').disabled = true; $('matchStop').classList.remove('hidden'); $('matchLog').innerHTML = ''; csvReset('match');
+  setStatus('matchStatus', 'Checking…');
+  let head = '';
+  try {
+    await stream(`${API}/collections/match`, { sessionId: session.sessionId, dryRun, publishNew: $('matchPub').checked }, ev => {
+      if (ev.type === 'status') { head = ev.message; setStatus('matchStatus', head); }
+      else if (ev.type === 'item') {
+        setStatus('matchStatus', head + ' — ' + ev.done + ' / ' + ev.total + ' (' + (ev.total - ev.done) + ' left)');
+        csvAdd('match', { name: ev.title, status: ev.action + ' · ' + ev.status, message: ev.message, dryRun: dryRun ? 'yes' : 'no' });
+        $('matchLog').insertAdjacentHTML('beforeend', `<tr><td><b>${esc(ev.title)}</b></td><td>${esc(ev.action)}</td><td><span class="tag t-${ev.status}">${esc(ev.status.replace(/_/g, ' '))}</span></td><td class="small">${esc(ev.message)}</td></tr>`);
+      } else if (ev.type === 'error') setStatus('matchStatus', ev.message, 'err');
+      else if (ev.type === 'done') {
+        const c = ev.counts;
+        setStatus('matchStatus', (ev.dryRun ? 'Dry run — nothing changed. Would ' : (ev.stopped ? 'Stopped. ' : 'Done. ') + 'Run ' + ev.runId + ' saved (Undo in step 6). ') + 'keep ' + c.keep + ', create ' + c.create + ', fix rule ' + c.fixRule + ', delete ' + c.remove + (c.errors ? ' · ' + c.errors + ' error(s)' : '') + (ev.dryRun ? '' : '. Now run 5b Collection order with "Close gaps".'), c.errors ? 'err' : 'ok');
+        if (!ev.dryRun) { loadRuns(); refreshPlan(); }
+      }
+    });
+  } catch (e) { setStatus('matchStatus', e.message, 'err'); }
+  $('matchBtn').disabled = false; $('matchStop').classList.add('hidden');
+}
 // Rename: not made yet → only the plan changes. Already made by the import → renamed in Shopify (preview, confirm, Undo in step 6).
 async function renameCol(key) {
   const c = plan.collections.find(x => x.key === key); if (!c) return;
@@ -800,7 +837,7 @@ async function runPublish() {
 }
 
 // ── 6. Runs ──
-const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published', order: 'Collection order', rename: 'Collection renamed' };
+const KIND = { products: 'Products created', collections: 'Collections created', activate: 'Set to Active', publish: 'Collections published', order: 'Collection order', rename: 'Collection renamed', match: 'Collections matched to CFS' };
 
 // ── 5b. Collection order ──
 async function loadOrder() {

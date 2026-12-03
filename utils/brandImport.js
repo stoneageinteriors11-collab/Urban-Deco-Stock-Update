@@ -329,17 +329,13 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
       const short = rangeShortName(p.range, vendor);
       if (isBrandCategoryRange(short)) {
         // brand + category: "Urban Deco NO Side Tables" = tag (the product's main category) + vendor
-        // the product's main category that matches the range name ("Nordal Side Table" → "Side Tables"),
-        // else the broadest main category
-        const want = singular(normTitle(short));
-        const cat = g.real.find(c => singular(normTitle(c)) === want) || g.real.find(c => want.includes(singular(normTitle(c))))
-          || g.real.find(c => singular(normTitle(c)).includes(want)) || g.real[0] || short;
-        const title = `Urban Deco ${code} ${cat}`;
+        // one CFS range = one collection, named like CFS with the brand code: "Urban Deco EL Assorted" (tag = the CFS range)
+        const title = `Urban Deco ${code} ${short}`;
         add(`bc:${normTitle(title)}`, () => {
           const ex = byTitle.get(normTitle(title));
           return { key: `bc:${normTitle(title)}`, kind: 'brand-category', group: 'range', title, cfsRange: p.range,
             status: ex ? 'exists' : 'new', existing: ex ? { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart } : undefined,
-            smart: true, rule: { tags: [cat], vendor }, ticked: !ex };
+            smart: true, rule: { tags: [p.range] }, ticked: !ex };
         }, p.handle);
       } else {
         // smart, like the other brands' ranges: tag = "{Brand} {Range}" (the export's range, which every product carries as a tag)
@@ -378,6 +374,28 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
       smart: ex ? !!ex.smart : true, ticked: !ex || !ex.smart });
   }
   return [...out.values()];
+}
+
+/** Compare the collections the import made for a brand with the CFS ranges in the plan: what to keep, fix, create and remove */
+function matchRanges(planned, store, vendor) {
+  const mine = store.filter(c => c.record && normBrand(c.record.vendor) === normBrand(vendor) && ['range', 'brand-category'].includes(c.record.kind));
+  const used = new Set(), keep = [], rerule = [], create = [], other = [];
+  const tagOnly = (c, tag) => !!c.smart && c.rules.length === 1 && c.rules[0].column === 'TAG' && lc(c.rules[0].condition) === lc(tag);
+  const ranges = planned.filter(c => c.group === 'range' && c.cfsRange);
+  const rest = [];
+  for (const e of ranges) {
+    const m = mine.find(c => !used.has(c.id) && tagOnly(c, e.cfsRange));
+    if (m) { used.add(m.id); keep.push({ e, c: m }); } else rest.push(e);
+  }
+  for (const e of rest) {
+    const m = mine.find(c => !used.has(c.id) && normTitle(c.title) === normTitle(e.title));
+    if (m) { used.add(m.id); if (m.smart && m.record.kind === 'brand-category') rerule.push({ e, c: m }); else keep.push({ e, c: m }); continue; }
+    const theirs = store.find(c => !mine.includes(c) && (normTitle(c.title) === normTitle(e.title) || tagOnly(c, e.cfsRange)));
+    if (theirs) other.push({ e, c: theirs }); else create.push({ e });
+  }
+  const unused = mine.filter(c => !used.has(c.id));
+  // only the category splits are ever removed; a named range that matches nothing is left for staff to look at
+  return { ranges, keep, rerule, create, other, remove: unused.filter(c => c.record.kind === 'brand-category'), check: unused.filter(c => c.record.kind !== 'brand-category') };
 }
 
 /** Handle for a new collection, e.g. "Urban Deco NO Side Tables" → "urban-deco-no-side-tables" */
@@ -840,7 +858,7 @@ module.exports = {
   COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
   RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,

@@ -778,6 +778,148 @@ router.post('/collections', async (req, res) => {
   sse.end();
 });
 
+// ── Match collections to CFS ─────────────────────────────────────────────────
+// One CFS range = one collection. Creates the missing ones, fixes rules, removes the extra category splits (only ones this import made).
+const Q_COL_DETAIL = `query colDetail($id: ID!) { collection(id: $id) { id title handle descriptionHtml sortOrder templateSuffix image { url altText }
+  resourcePublications(first: 50) { nodes { publication { id } } } products(first: 50) { nodes { tags } } } }`;
+const M_COLLECTION_RULES = `mutation rules($input: CollectionInput!) { collectionUpdate(input: $input) { userErrors { field message } } }`;
+const M_REDIRECT = `mutation r($urlRedirect: UrlRedirectInput!) { urlRedirectCreate(urlRedirect: $urlRedirect) { urlRedirect { id } userErrors { field message } } }`;
+const M_REDIRECT_DELETE = `mutation d($id: ID!) { urlRedirectDelete(id: $id) { deletedUrlRedirectId userErrors { field message } } }`;
+const ruleText = rules => rules.map(r => `${r.column.toLowerCase()} = ${r.condition}`).join(' AND ');
+
+router.post('/collections/match', async (req, res) => {
+  const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';
+  const publishNew = req.body?.publishNew !== false;
+  const sse = openSse(res);
+  const { send } = sse;
+  let s, run;
+  const runId = newId('stop');
+  send({ type: 'run', runId });
+  try {
+    s = getSession(req.body?.sessionId);
+    if (!s.plan) throw new Error('Run the planner first');
+    if (!dryRun && !s.brand.saved) throw new Error('Confirm the brand first (step 1) so it is saved');
+    const client = graphqlClient();
+    const vendor = s.brand.vendor;
+    const store = await storeCollections(client);
+    const m = B.matchRanges(s.plan.collections, store, vendor);
+    if (!m.ranges.length) throw new Error('The plan has no CFS ranges — run the planner on the whole brand export first');
+    const rangeTags = new Set(m.ranges.map(e => e.cfsRange.toLowerCase()));
+    // look at what would be removed: published? which CFS range are its products in?
+    const removals = [], notInFile = [];
+    for (const c of m.remove) {
+      const d = (await gql(client, Q_COL_DETAIL, { id: c.id })).collection;
+      const hits = new Map();
+      for (const p of d.products.nodes) for (const t of p.tags) if (rangeTags.has(t.toLowerCase())) hits.set(t.toLowerCase(), (hits.get(t.toLowerCase()) || 0) + 1);
+      if (d.products.nodes.length && !hits.size) { notInFile.push(c); continue; }
+      const top = [...hits.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+      removals.push({ c, d, pubs: d.resourcePublications.nodes.map(n => n.publication.id), range: top });
+    }
+    const wantPublish = publishNew && removals.some(r => r.pubs.length) && m.create.length > 0;
+    const total = m.keep.length + m.other.length + m.check.length + notInFile.length + m.create.length + m.rerule.length + removals.length;
+    send({ type: 'status', message: `${m.ranges.length} CFS range(s) in this brand's file — keep ${m.keep.length}, create ${m.create.length}, fix rule ${m.rerule.length}, remove ${removals.length}` });
+    run = startRunRecord('match', s);
+    let done = 0;
+    const out = (action, title, status, message) => { const line = { action, title, status, message }; run.log.push(line); send({ type: 'item', done: ++done, total, ...line }); };
+    for (const { c } of m.keep) out('Keep', c.title, 'ok', 'Already matches a CFS range');
+    for (const { c, e } of m.other) out('Left alone', c.title, 'skipped', `Already there for "${e.cfsRange}" and not made by this import`);
+    for (const c of m.check) out('Check by hand', c.title, 'skipped', 'Matches no range in this file — left alone');
+    for (const c of notInFile) out('Check by hand', c.title, 'skipped', 'Its products are not in this export file — left alone');
+    const stopped = () => stopRequests.has(runId);
+    const newHandles = new Map();   // CFS range (lower case) → web address of its collection
+    for (const { c, e } of [...m.keep, ...m.rerule, ...m.other]) newHandles.set(e.cfsRange.toLowerCase(), c.handle);
+
+    // 1. create the missing CFS ranges (they get the next sort order numbers of the brand)
+    if (m.create.length && !stopped()) {
+      const items = m.create.map(({ e }) => ({ ...e, smart: true, rule: { tags: [e.cfsRange] } }));
+      const removing = new Set(removals.map(r => r.c.id));
+      const pseudo = items.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
+      const sp = B.sortPlan([...store.filter(x => !removing.has(x.id)), ...pseudo], vendor, brandVendors(), { newOnly: true });
+      const real = sp.changes.filter(x => x.id);
+      if (!dryRun && real.length) await applySortChanges(client, run, real);
+      const pubs = wantPublish ? await refPublications(client) : null;
+      for (const c of items) {
+        if (stopped()) break;
+        try {
+          const sortInfo = sp.changes.find(x => !x.id && x.key === c.key);
+          const input = collectionInput(c, vendor, run.id, sortInfo?.to);
+          if (c.image?.src && await imageReachable(c.image.src)) input.image = { src: c.image.src, altText: c.title };
+          const what = `smart collection (${ruleText(input.ruleSet.rules)})${input.image ? ' with the CFS range picture' : ', no picture'}${sortInfo ? `, sort order ${sortInfo.to}` : ''}`;
+          if (dryRun) { newHandles.set(c.cfsRange.toLowerCase(), input.handle); out('Create', c.title, 'dry_run', `Would create ${what}, ${wantPublish ? 'published' : 'unpublished'}`); continue; }
+          const d = await gql(client, M_COLLECTION_CREATE, { input });
+          errs(d.collectionCreate, `Creating "${c.title}"`);
+          const col = d.collectionCreate.collection;
+          s.createdCollections[c.key] = col.id;
+          newHandles.set(c.cfsRange.toLowerCase(), col.handle);
+          run.entries.push({ type: 'collection', collectionId: col.id, title: col.title, handle: col.handle, kind: c.kind, key: c.key });
+          saveRunRecord(run);
+          let note = '';
+          if (wantPublish) {
+            const list = c.kind === 'range' ? pubs.range : pubs.brandCategory;
+            const p = await gql(client, M_PUBLISH, { id: col.id, input: list.map(publicationId => ({ publicationId })) });
+            errs(p.publishablePublish, 'Publishing');
+            run.entries.push({ type: 'publish', collectionId: col.id, title: col.title, publicationIds: list });
+            saveRunRecord(run);
+            note = `, published to ${list.length} sales channel(s)`;
+          }
+          out('Create', c.title, 'ok', `Created ${what}${note}`);
+        } catch (err) { logRunError('brand import: match collections', { brand: vendor, handle: c.title }, err); out('Create', c.title, 'error', err.message); }
+      }
+    }
+    // 2. give same-named collections the CFS range rule
+    for (const { c, e } of m.rerule) {
+      if (stopped()) break;
+      const after = [{ column: 'TAG', relation: 'EQUALS', condition: e.cfsRange }];
+      const text = `rule ${ruleText(c.rules)} → ${ruleText(after)}`;
+      try {
+        if (dryRun) { out('Fix rule', c.title, 'dry_run', `Would change the ${text}`); continue; }
+        const d = await gql(client, M_COLLECTION_RULES, { input: { id: c.id, ruleSet: { appliedDisjunctively: false, rules: after } } });
+        errs(d.collectionUpdate, 'Changing the rule');
+        run.entries.push({ type: 'rerule', collectionId: c.id, title: c.title, before: { appliedDisjunctively: c.disjunctive, rules: c.rules }, after: e.cfsRange });
+        saveRunRecord(run);
+        out('Fix rule', c.title, 'ok', `Changed the ${text}`);
+      } catch (err) { logRunError('brand import: match collections', { brand: vendor, handle: c.title }, err); out('Fix rule', c.title, 'error', err.message); }
+    }
+    // 3. remove the extra splits — only once every missing range was made
+    const failed = run.log.some(l => l.action === 'Create' && l.status === 'error');
+    for (const r of removals) {
+      if (stopped()) break;
+      const { c, d } = r;
+      const target = r.range && newHandles.get(r.range) ? `/collections/${newHandles.get(r.range)}` : '/collections';
+      const redirectNote = r.pubs.length ? ` and send its old address to ${target}` : ' (it was not published)';
+      try {
+        if (dryRun) { out('Remove', c.title, 'dry_run', `Would delete it${redirectNote}`); continue; }
+        if (failed) { out('Remove', c.title, 'skipped', 'Not deleted because a new collection could not be created — fix that and run again'); continue; }
+        const snapshot = { title: d.title, handle: d.handle, descriptionHtml: d.descriptionHtml || '', sortOrder: d.sortOrder || null, templateSuffix: d.templateSuffix || null,
+          image: d.image ? { src: d.image.url, altText: d.image.altText || d.title } : null, rules: c.rules, disjunctive: c.disjunctive, record: c.record, sortNumber: c.sortOrder, brand: c.brand, publicationIds: r.pubs };
+        const entry = { type: 'removed', collectionId: c.id, title: c.title, snapshot };
+        run.entries.push(entry); saveRunRecord(run);   // saved BEFORE deleting, so it can always be put back
+        const del = await gql(client, M_COLLECTION_DELETE, { input: { id: c.id } });
+        errs(del.collectionDelete, 'Deleting');
+        for (const [k, id] of Object.entries(s.createdCollections)) if (id === c.id) delete s.createdCollections[k];
+        let note = 'Deleted';
+        if (r.pubs.length) {
+          try {
+            const rd = await gql(client, M_REDIRECT, { urlRedirect: { path: `/collections/${c.handle}`, target } });
+            errs(rd.urlRedirectCreate, 'Redirect');
+            entry.redirectId = rd.urlRedirectCreate.urlRedirect.id; saveRunRecord(run);
+            note += ` — old address now goes to ${target}`;
+          } catch (err) { logRunError('brand import: match redirect', { brand: vendor, handle: c.handle }, err); note += ` — the redirect could not be made (${err.message}); add it in Shopify: /collections/${c.handle} → ${target}`; }
+        }
+        out('Remove', c.title, 'ok', note);
+      } catch (err) { logRunError('brand import: match collections', { brand: vendor, handle: c.title }, err); out('Remove', c.title, 'error', err.message); }
+    }
+    if (!dryRun) saveRunRecord(run);
+    send({ type: 'done', dryRun, runId: !dryRun ? run.id : null, stopped: stopped(),
+      counts: { keep: m.keep.length, create: m.create.length, fixRule: m.rerule.length, remove: removals.length, errors: run.log.filter(l => l.status === 'error').length } });
+  } catch (e) {
+    logRunError('brand import: match collections', { brand: s?.brand?.vendor }, e);
+    send({ type: 'error', message: e.message });
+  }
+  stopRequests.delete(runId);
+  sse.end();
+});
+
 // ── Create products ──────────────────────────────────────────────────────────
 function photoDraft(s, p, fix = s.plan.fixes.get(p.handle)) {
   const vals = B.fixedValues(p, fix);
@@ -1277,7 +1419,8 @@ router.post('/undo', async (req, res) => {
     if (!run) throw new Error('Run not found — upload its file first');
     const client = graphqlClient();
     const todo = run.entries.map((e, i) => ({ e, i })).filter(x => !x.e.undoneAt);
-    const cols = run.kind === 'collections' ? new Map((await storeCollections(client)).map(c => [c.id, c])) : null;
+    if (run.kind === 'match') todo.reverse();   // put back in the opposite order
+    const cols = ['collections', 'match'].includes(run.kind) ? new Map((await storeCollections(client)).map(c => [c.id, c])) : null;
     let n = 0;
     for (const { e, i } of todo) {
       n++;
@@ -1299,6 +1442,31 @@ router.post('/undo', async (req, res) => {
         } else if (e.type === 'status') {
           if (dryRun) { line.status = 'dry_run'; line.message = 'Would set back to Draft'; }
           else { const d = await gql(client, M_PRODUCT_STATUS, { product: { id: e.productId, status: e.before || 'DRAFT' } }); errs(d.productUpdate, 'Setting Draft'); line.status = 'ok'; line.message = 'Set back to Draft'; e.undoneAt = new Date().toISOString(); }
+        } else if (e.type === 'rerule') {
+          const cur = (await storeCollections(client)).find(x => x.id === e.collectionId);
+          if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }
+          else if (!(cur.rules.length === 1 && cur.rules[0].condition === e.after)) { line.status = 'skipped'; line.message = 'Rule was changed after this run — left alone'; }
+          else if (dryRun) { line.status = 'dry_run'; line.message = `Would put the rule back (${ruleText(e.before.rules)})`; }
+          else { const d = await gql(client, M_COLLECTION_RULES, { input: { id: e.collectionId, ruleSet: e.before } }); errs(d.collectionUpdate, 'Restoring the rule'); line.status = 'ok'; line.message = 'Rule put back'; e.undoneAt = new Date().toISOString(); }
+        } else if (e.type === 'removed') {
+          const x = e.snapshot;
+          const there = (await storeCollections(client)).find(c => c.handle === x.handle);
+          if (there) { line.status = 'skipped'; line.message = 'A collection with this web address exists — left alone'; if (there.id === e.collectionId) e.undoneAt = new Date().toISOString(); }
+          else if (dryRun) { line.status = 'dry_run'; line.message = 'Would create it again'; }
+          else {
+            if (e.redirectId) { try { const r = await gql(client, M_REDIRECT_DELETE, { id: e.redirectId }); errs(r.urlRedirectDelete, 'Removing the redirect'); } catch (err) { logRunError('brand import: undo redirect', { handle: x.handle }, err); } }
+            const input = { title: x.title, handle: x.handle, descriptionHtml: x.descriptionHtml, ruleSet: { appliedDisjunctively: x.disjunctive, rules: x.rules },
+              metafields: [{ ...B.IMPORT_MF, type: 'json', value: JSON.stringify(x.record) }] };
+            if (x.sortOrder && x.sortOrder !== 'MOST_RELEVANT') input.sortOrder = x.sortOrder;   // MOST_RELEVANT is Shopify's own default
+            if (x.templateSuffix) input.templateSuffix = x.templateSuffix;
+            if (x.sortNumber != null) input.metafields.push({ ...B.SORT_MF, value: String(x.sortNumber) });
+            if (x.brand) input.metafields.push({ ...B.BRAND_MF, value: x.brand });
+            if (x.image && await imageReachable(x.image.src)) input.image = x.image;
+            const d = await gql(client, M_COLLECTION_CREATE, { input }); errs(d.collectionCreate, 'Creating it again');
+            e.undoneAt = new Date().toISOString();
+            if (x.publicationIds.length) { const p = await gql(client, M_PUBLISH, { id: d.collectionCreate.collection.id, input: x.publicationIds.map(publicationId => ({ publicationId })) }); errs(p.publishablePublish, 'Publishing'); }
+            line.status = 'ok'; line.message = `Created again${x.image && !input.image ? ' (the picture could not be restored)' : ''}`;
+          }
         } else if (e.type === 'rename') {
           const cur = (await storeCollections(client)).find(x => x.id === e.collectionId);
           if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }

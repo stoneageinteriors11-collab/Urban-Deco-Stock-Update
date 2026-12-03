@@ -197,7 +197,7 @@ t('collections: range smart (tag = brand range), brand-category smart (tag + ven
   // CFS "range" that is really a category ("Kelston House Beds") → smart brand + category collection
   const bc = B.planCollections([{ ...bed, range: 'Kelston House Beds' }], { vendor: 'Kelston House', code: 'KH', store }).find(c => c.kind === 'brand-category');
   assert.strictEqual(bc.title, 'Urban Deco KH Beds');
-  assert.deepStrictEqual(bc.rule, { tags: ['Beds'], vendor: 'Kelston House' });
+  assert.deepStrictEqual(bc.rule, { tags: ['Kelston House Beds'] });
   assert(!cols.some(c => B.isSeasonal(c.title)));
   // range name owned by another brand → brand appended
   const store2 = [...store, { id: 'gid://shopify/Collection/2', title: 'Urban Deco Solana', handle: 'urban-deco-solana', smart: false, tags: [], vendors: [] }];
@@ -321,6 +321,17 @@ t('an empty manual collection with the range name is not taken over; staff names
   assert.strictEqual(n.title, 'My Stools'); assert.strictEqual(n.status, 'new'); assert.strictEqual(n.ticked, true);
   const made = B.planCollections(prods, { ...base, store: [...store, { id: 'c2', title: 'Renamed Later', handle: 'x', smart: true, rules: [], record: { vendor: 'Eleonora', key: k } }] }).find(c => c.key === k);
   assert.strictEqual(made.title, 'Renamed Later'); assert.strictEqual(made.status, 'exists'); assert.strictEqual(made.appMade, true);
+});
+
+t('one CFS range = one collection: a mixed range is not split, and matching finds what to keep, fix, create and remove', () => {
+  const prod = (handle, range, categories) => ({ handle, tags: [], range, categories, type: '', variants: [] });
+  const prods = [prod('a', 'Eleonora Assorted', ['Desks']), prod('b', 'Eleonora Assorted', ['Bookcase']), prod('c', 'Eleonora Coffee Tables', ['Coffee Tables'])];
+  const planned = B.planCollections(prods, { vendor: 'Eleonora', code: 'EL', store: [] }).filter(c => c.group === 'range');
+  assert.deepStrictEqual(planned.map(c => [c.title, c.rule.tags]), [['Urban Deco EL Assorted', ['Eleonora Assorted']], ['Urban Deco EL Coffee Tables', ['Eleonora Coffee Tables']]]);
+  const made = (id, title, tag) => ({ id, title, handle: id, smart: true, rules: [{ column: 'TAG', relation: 'EQUALS', condition: tag }, { column: 'VENDOR', relation: 'EQUALS', condition: 'Eleonora' }], record: { vendor: 'Eleonora', kind: 'brand-category', key: 'old-' + id } });
+  const store = [made('d', 'Urban Deco EL Desks', 'Desks'), made('k', 'Urban Deco EL Coffee Tables', 'Coffee Tables'), { id: 'x', title: 'Desks', handle: 'x', smart: true, rules: [], record: null }];
+  const m = B.matchRanges(planned, store, 'Eleonora');
+  assert.deepStrictEqual([m.create.map(x => x.e.title), m.rerule.map(x => x.c.id), m.remove.map(c => c.id), m.check.length], [['Urban Deco EL Assorted'], ['k'], ['d'], 0]);
 });
 
 console.log(`\nbrandImport: ${n} passed`);

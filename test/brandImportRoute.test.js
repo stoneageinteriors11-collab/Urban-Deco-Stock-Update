@@ -58,6 +58,10 @@ axios.post = async (url, body) => {
     for (const m of v.m) { const c = shop.collections.find(x => x.id === m.ownerId); if (c) { if (m.key === 'sort_order') c.sortOrder = null; if (m.key === 'brand') c.brand = null; } }
     return ok({ metafieldsDelete: { userErrors: [] } });
   }
+  if (/query colDetail/.test(q)) { const c = shop.collections.find(x => x.id === v.id); return ok({ collection: { id: c.id, title: c.title, handle: c.handle, descriptionHtml: '', sortOrder: null, templateSuffix: null, image: null, resourcePublications: { nodes: (c.pubs || []).map(id => ({ publication: { id } })) }, products: { nodes: (c.productTags || []).map(tags => ({ tags })) } } }); }
+  if (/urlRedirectCreate/.test(q)) { shop.redirects = [...(shop.redirects || []), v.urlRedirect]; return ok({ urlRedirectCreate: { urlRedirect: { id: 'gid://shopify/UrlRedirect/1' }, userErrors: [] } }); }
+  if (/urlRedirectDelete/.test(q)) { shop.redirects = []; return ok({ urlRedirectDelete: { deletedUrlRedirectId: v.id, userErrors: [] } }); }
+  if (/collectionUpdate\(input/.test(q) && v.input.ruleSet) { const c = shop.collections.find(x => x.id === v.input.id); c.ruleSet = v.input.ruleSet; return ok({ collectionUpdate: { userErrors: [] } }); }
   if (/collectionUpdate/.test(q)) { const c = shop.collections.find(x => x.id === v.input.id); if (c) c.title = v.input.title; return ok({ collectionUpdate: { userErrors: [] } }); }
   if (/productVendors/.test(q)) return ok({ productVendors: { pageInfo: { hasNextPage: false }, nodes: ['Urban Deco', 'Kelston'] } });
   if (/metafieldDefinitionCreate/.test(q)) { shop.variantDefs.push(v.d); return ok({ metafieldDefinitionCreate: { createdDefinition: { id: 'd1' }, userErrors: [] } }); }
@@ -457,6 +461,21 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert.strictEqual(col().title, 'Urban Deco After'); assert(r.j.runId);
       await sse('/undo', { runId: r.j.runId, dryRun: false });
       assert.strictEqual(col().title, 'Urban Deco Before');
+    });
+    await t('match to CFS: dry run changes nothing; live deletes the extra split with a redirect; undo puts it back', async () => {
+      const split = { id: 'gid://shopify/Collection/701', title: 'Urban Deco Extra Split', handle: 'urban-deco-extra-split', ruleSet: { appliedDisjunctively: false, rules: [{ column: 'TAG', relation: 'EQUALS', condition: 'Desks' }] },
+        record: { runId: 'run-20260101000000-dddddd', at: '2026-01-01T00:00:00Z', vendor: vendorName, kind: 'brand-category', key: 'bc:extra' }, sortOrder: null, brand: null, pubs: ['gid://shopify/Publication/1'], productTags: [] };
+      shop.collections.push(split);
+      const has = () => shop.collections.some(c => c.handle === split.handle);
+      let { last, evs } = await sse('/collections/match', { sessionId, dryRun: true });
+      assert.strictEqual(last.type, 'done', JSON.stringify(last)); assert(has(), 'dry run keeps it');
+      assert(evs.some(e => e.action === 'Remove' && e.title === split.title && /Would delete/.test(e.message)), JSON.stringify(evs));
+      const before = shop.collections.length;
+      ({ last, evs } = await sse('/collections/match', { sessionId, dryRun: false }));
+      assert.strictEqual(last.type, 'done', JSON.stringify(last)); assert.strictEqual(last.counts.errors, 0, JSON.stringify(evs)); assert(!has(), 'deleted');
+      assert.strictEqual(shop.redirects.length, 1);
+      await sse('/undo', { runId: last.runId, dryRun: false });
+      assert(has(), 'put back'); assert.strictEqual(shop.redirects.length, 0); assert.strictEqual(shop.collections.length, before);
     });
     await t('Stop: the product being made is finished, the rest are not started', async () => {
       await sse('/plan', { sessionId });   // products were undone → ready again
