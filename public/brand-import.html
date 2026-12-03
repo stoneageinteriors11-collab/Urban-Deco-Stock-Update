@@ -32,6 +32,9 @@
   input[type=text], input[type=number], select { background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 7px 10px; font: inherit; }
   input[type=text] { min-width: 220px; } input.wide { min-width: 380px; } input.code { min-width: 0; width: 70px; text-transform: uppercase; }
   .status { font-size: 13px; color: var(--text-muted); margin-top: 8px; min-height: 20px; white-space: pre-wrap; }
+  .prog { font-weight: 600; margin-top: 8px; }
+  .prog:empty { display: none; }
+  #revStatus, #pubStatus { max-height: 112px; overflow: auto; }
   .status.err { color: var(--danger); } .status.ok { color: var(--success); }
   .bar { height: 6px; background: var(--surface2); border-radius: 99px; overflow: hidden; margin-top: 8px; }
   .bar div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
@@ -197,6 +200,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
       <button class="btn" onclick="runActivate()">Set selected to Active</button>
       <button class="btn secondary" onclick="retryPhotos()">Retry photos for selected</button>
     </div>
+    <div class="prog" id="revProg"></div>
     <div class="status" id="revStatus"></div>
     <div class="scroll"><table><thead><tr><th></th><th>Product</th><th>Status</th><th>Photos</th><th>Stock</th><th>Checked</th></tr></thead><tbody id="revRows"></tbody></table></div>
     <h3 style="margin-top:16px;font-size:14px">Collections created by imports</h3>
@@ -206,6 +210,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
       <label class="chk"><input type="checkbox" id="pubDry" checked> Dry run</label>
       <button class="btn" onclick="runPublish()">Publish selected collections</button>
     </div>
+    <div class="prog" id="pubProg"></div>
     <div class="status" id="pubStatus"></div>
     <div class="scroll"><table><tbody id="pubRows"></tbody></table></div>
     <p class="help small" style="margin-top:10px">After going live, run the brand's <a href="/brands.html">product codes</a> step and the <a href="/image-sync.html">Image Sync</a> check as usual.</p>
@@ -277,6 +282,11 @@ async function stream(url, body, onEvent) {
   }
 }
 function setStatus(id, msg, cls = '') { $(id).className = 'status ' + cls; $(id).textContent = msg; }
+// "N made active · N left" line while a step 5 run is going; the log under it scrolls (about 5 lines)
+function setProg(id, verb, dryRun, n, total, ok, skipped, failed) {
+  $(id).textContent = (dryRun ? 'Dry run: ' : '') + ok + ' ' + verb + ' · ' + Math.max(0, total - n) + ' left' + (skipped ? ' · ' + skipped + ' skipped' : '') + (failed ? ' · ' + failed + ' failed' : '') + ' (' + n + ' of ' + total + ' done)';
+}
+function scrollLog(id) { const el = $(id); el.scrollTop = el.scrollHeight; }
 async function stopRun() { if (runId) await post(`${API}/stop`, { runId }); }
 
 // ── 1. Brand ──
@@ -300,7 +310,7 @@ async function findBrand() {
 // Steps 5 and 5b read from Shopify for ONE brand: nothing from the previous brand stays on the page
 function resetLiveView() {
   for (const id of ['revRows', 'pubRows', 'ordRows', 'ordLog']) $(id).innerHTML = '';
-  for (const id of ['revStatus', 'pubStatus', 'ordStatus']) setStatus(id, '');
+  for (const id of ['revStatus', 'pubStatus', 'ordStatus']) setStatus(id, ''); $('revProg').textContent = ''; $('pubProg').textContent = '';
   $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
   $('ordGaps').checked = false; $('ordDry').checked = true;
   liveCounts = null;
@@ -675,12 +685,13 @@ async function runActivate() {
   const dryRun = $('actDry').checked;
   const unchecked = sel.filter(c => c.dataset.checked !== 'true').length;
   if (!dryRun && !confirm(`Set ${sel.length} product(s) to Active — customers will see them.${unchecked ? `\n\n${unchecked} of them are NOT ticked as checked yet.` : ''}`)) return;
-  const lines = [];
+  const lines = []; const tot = sel.length; let okN = 0, skN = 0, erN = 0; const verb = dryRun ? 'would be made active' : 'made active';
+  setProg('revProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('revStatus', '');
   try {
     await stream(`${API}/activate`, { productIds: sel.map(c => c.value), dryRun }, ev => {
-      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.title || ev.productId} — ${ev.message}`); setStatus('revStatus', lines.slice(-8).join('\n')); }
+      if (ev.type === 'product') { lines.push(`${ev.status}: ${ev.title || ev.productId} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('revProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('revStatus', lines.join('\n')); scrollLog('revStatus'); }
       else if (ev.type === 'error') setStatus('revStatus', ev.message, 'err');
-      else if (ev.type === 'done') { setStatus('revStatus', `${ev.dryRun ? 'Dry run — nothing changed. ' : `Done (run ${ev.runId || '-'}, undo in step 6). `}${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}\n` + lines.slice(-8).join('\n'), 'ok'); if (!ev.dryRun) loadReview(); }
+      else if (ev.type === 'done') { setStatus('revStatus', `${ev.dryRun ? 'Dry run — nothing changed. ' : `Done (run ${ev.runId || '-'}, undo in step 6). `}${JSON.stringify(ev.counts).replace(/[{}"]/g, '').replace(/,/g, ', ')}\n` + lines.join('\n'), 'ok'); scrollLog('revStatus'); if (!ev.dryRun) loadReview(); }
     });
   } catch (e) { setStatus('revStatus', e.message, 'err'); }
 }
@@ -711,10 +722,11 @@ async function runPublish() {
   if (!ids.length) return setStatus('pubStatus', 'Select collections first', 'err');
   const dryRun = $('pubDry').checked;
   if (!dryRun && !confirm(`Publish ${ids.length} collection(s) on the website and other channels?`)) return;
-  const lines = [];
+  const lines = []; const tot = ids.length; let okN = 0, skN = 0, erN = 0; const verb = dryRun ? 'would be published' : 'published';
+  setProg('pubProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('pubStatus', '');
   try {
     await stream(`${API}/publish-collections`, { collectionIds: ids, dryRun }, ev => {
-      if (ev.type === 'collection') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); setStatus('pubStatus', lines.join('\n')); }
+      if (ev.type === 'collection') { lines.push(`${ev.status}: ${ev.title} — ${ev.message}`); if (ev.status === 'ok' || ev.status === 'dry_run') okN++; else if (ev.status === 'error') erN++; else skN++; setProg('pubProg', verb, dryRun, lines.length, tot, okN, skN, erN); setStatus('pubStatus', lines.join('\n')); scrollLog('pubStatus'); }
       else if (ev.type === 'error') setStatus('pubStatus', ev.message, 'err');
       else if (ev.type === 'done') setStatus('pubStatus', `${ev.dryRun ? 'Dry run — nothing changed.' : `Done (run ${ev.runId || '-'}, undo in step 6).`}\n` + lines.join('\n'), 'ok');
     });
