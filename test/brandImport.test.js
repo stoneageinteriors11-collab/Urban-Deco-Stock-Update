@@ -307,4 +307,20 @@ t('skipped collections get no number; newOnly leaves earlier app-made ones alone
   assert.deepStrictEqual(B.sortPlan(cols, 'Kelston House', VEN, { newOnly: true }).changes.map(c => [c.title, c.to]), [['New', 11]]);
 });
 
+t('an empty manual collection with the range name is not taken over; staff names and earlier app-made ones are honoured', () => {
+  const prods = [{ handle: 'h1', tags: [], categories: [], range: 'Eleonora Barstools', type: '', variants: [] }];
+  const store = [{ id: 'c1', title: 'Urban Deco Barstools', handle: 'humz', smart: false, rules: [], record: null }];
+  const base = { vendor: 'Eleonora', code: 'EL', store };
+  const range = o => B.planCollections(prods, { ...base, ...o }).find(c => c.cfsRange);
+  const empty = range({ rangeOwners: new Map([[B.normTitle('Urban Deco Barstools'), new Set()]]) });
+  assert.strictEqual(empty.kind, 'range');
+    assert.strictEqual(empty.title, 'Urban Deco EL Barstools'); assert.strictEqual(empty.status, 'new'); assert.strictEqual(empty.clashWith, 'Urban Deco Barstools');
+  const named = range({ names: { [empty.key]: 'My Stools' } });
+  assert(named, 'still planned');
+  const k = range({}).key, n = range({ names: { [k]: 'My Stools' } });
+  assert.strictEqual(n.title, 'My Stools'); assert.strictEqual(n.status, 'new'); assert.strictEqual(n.ticked, true);
+  const made = B.planCollections(prods, { ...base, store: [...store, { id: 'c2', title: 'Renamed Later', handle: 'x', smart: true, rules: [], record: { vendor: 'Eleonora', key: k } }] }).find(c => c.key === k);
+  assert.strictEqual(made.title, 'Renamed Later'); assert.strictEqual(made.status, 'exists'); assert.strictEqual(made.appMade, true);
+});
+
 console.log(`\nbrandImport: ${n} passed`);

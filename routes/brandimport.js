@@ -515,14 +515,14 @@ async function buildPlan(s, client, send = () => {}) {
   send({ type: 'status', message: 'Reading the store\'s collections…' });
   const store = await storeCollections(client);
   const storeTags = B.storeTagSet(store);
-  const draftCols = B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store });
+  const draftCols = B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, names: s.colNames });
   // Range names already used by another brand's manual collection → add the brand to the name
   const rangeOwners = new Map();
   for (const c of draftCols.filter(c => c.kind === 'range' && c.status === 'exists' && !c.existing.smart)) {
     const d = await gql(client, Q_COLLECTION_VENDORS, { id: c.existing.id });
     rangeOwners.set(B.normTitle(c.title), new Set(d.collection.products.nodes.map(n => n.vendor)));
   }
-  const collections = rangeOwners.size ? B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners }) : draftCols;
+  const collections = rangeOwners.size ? B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
   attachRangeImages({ ...s, plan: { collections } });
   const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
@@ -623,6 +623,56 @@ router.get('/plan/:id/csv', (req, res) => {
 });
 
 // ── Collections ──────────────────────────────────────────────────────────────
+const M_COLLECTION_RENAME = `mutation r($input: CollectionInput!) { collectionUpdate(input: $input) { userErrors { field message } } }`;
+const cleanName = v => String(v || '').replace(/\s+/g, ' ').trim();
+
+// A different name for a collection that is not made yet (nothing is written to Shopify). Empty name = back to the suggested one.
+router.post('/plan/collection-name', (req, res) => {
+  try {
+    const s = getSession(req.body?.sessionId);
+    if (!s.plan) throw new Error('Run the planner first');
+    const c = s.plan.collections.find(x => x.key === req.body.key);
+    if (!c) throw new Error('Collection not found in the plan');
+    if (c.status === 'created' || c.appMade) throw new Error('This collection is already made — rename it in Shopify from here instead');
+    const title = cleanName(req.body.title);
+    if (title.length > 255) throw new Error('That name is too long');
+    s.colNames = s.colNames || {};
+    if (!title || title === c.defaultTitle) delete s.colNames[c.key];
+    else {
+      if (s.plan.collections.some(x => x.key !== c.key && B.normTitle(x.title) === B.normTitle(title))) throw new Error(`Another collection in this plan is already called "${title}"`);
+      s.colNames[c.key] = title;
+    }
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// Rename a collection the import already made (title only — the web address stays). dryRun = preview. Undo in step 6.
+router.post('/collections/rename', async (req, res) => {
+  const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';
+  try {
+    const title = cleanName(req.body?.title);
+    if (!title) throw new Error('Type the new name');
+    if (title.length > 255) throw new Error('That name is too long');
+    const client = graphqlClient();
+    const store = await storeCollections(client);
+    const c = store.find(x => x.id === req.body?.collectionId);
+    if (!c) throw new Error('Collection not found in Shopify');
+    if (!c.record) throw new Error('Only collections made by Import new brand can be renamed here');
+    if (c.title === title) throw new Error('That is already its name');
+    const other = store.find(x => x.id !== c.id && B.normTitle(x.title) === B.normTitle(title));
+    if (other) throw new Error(`Another collection is already called "${other.title}"`);
+    const message = `"${c.title}" → "${title}" (the web address stays the same)`;
+    if (dryRun) return res.json({ dryRun: true, message });
+    const run = startRunRecord('rename', null, { vendor: c.record.vendor });
+    const d = await gql(client, M_COLLECTION_RENAME, { input: { id: c.id, title } });
+    errs(d.collectionUpdate, 'Renaming');
+    run.entries.push({ type: 'rename', collectionId: c.id, title, before: c.title, after: title });
+    run.log.push({ collectionId: c.id, title, status: 'ok', result: `Renamed ${message}` });
+    saveRunRecord(run);
+    res.json({ dryRun: false, message, runId: run.id });
+  } catch (e) { logRunError('brand import: rename collection', { handle: req.body?.title }, e); res.status(400).json({ error: e.message }); }
+});
+
 function collectionInput(c, vendor, runId, sortOrder = null) {
   const input = { title: c.title, handle: B.handleize(c.title),
     metafields: [{ ...B.IMPORT_MF, type: 'json', value: JSON.stringify({ runId, at: new Date().toISOString(), vendor, kind: c.kind, key: c.key }) }] };
@@ -1249,6 +1299,12 @@ router.post('/undo', async (req, res) => {
         } else if (e.type === 'status') {
           if (dryRun) { line.status = 'dry_run'; line.message = 'Would set back to Draft'; }
           else { const d = await gql(client, M_PRODUCT_STATUS, { product: { id: e.productId, status: e.before || 'DRAFT' } }); errs(d.productUpdate, 'Setting Draft'); line.status = 'ok'; line.message = 'Set back to Draft'; e.undoneAt = new Date().toISOString(); }
+        } else if (e.type === 'rename') {
+          const cur = (await storeCollections(client)).find(x => x.id === e.collectionId);
+          if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }
+          else if (cur.title !== e.after) { line.status = 'skipped'; line.message = 'Name was changed after this run — left alone'; }
+          else if (dryRun) { line.status = 'dry_run'; line.message = `Would rename back to "${e.before}"`; }
+          else { const d = await gql(client, M_COLLECTION_RENAME, { input: { id: e.collectionId, title: e.before } }); errs(d.collectionUpdate, 'Renaming back'); line.status = 'ok'; line.message = `Renamed back to "${e.before}"`; e.undoneAt = new Date().toISOString(); }
         } else if (e.type === 'sort') {
           const cur = (await gql(client, Q_COLLECTION_SORT, { id: e.collectionId })).collection;
           if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }

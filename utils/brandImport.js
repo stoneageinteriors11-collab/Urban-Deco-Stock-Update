@@ -282,7 +282,7 @@ const isBrandCategoryRange = short => CATEGORY_WORDS.test(short) && !/\b(bedroom
  * Returns [{ key, kind: 'category'|'range'|'brand-category', group: 'main'|'other'|'range',
  *            title, status: 'exists'|'near'|'new', existing?, near?, smart, rule?, ticked, products: [handles] }]
  */
-function planCollections(products, { vendor, code, store = [], rangeOwners = new Map() }) {
+function planCollections(products, { vendor, code, store = [], rangeOwners = new Map(), names = {} }) {
   store = store.map(withRules);
   const byTitle = new Map(store.map(c => [normTitle(c.title), c]));
   // existing smart collections that take a product by this tag alone ("Bar Table and Stools" takes tag Barstools OR …)
@@ -347,7 +347,8 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
         const owned = c => {   // an existing collection with this title is ours if it uses our range tag, or (manual) only holds our products
           if (c.smart) return ours(c);
           const owners = rangeOwners.get(normTitle(c.title));
-          return !(owners && owners.size && ![...owners].some(v => normBrand(v) === normBrand(vendor)));
+          if (!owners) return true;   // products not looked up yet
+          return [...owners].some(v => normBrand(v) === normBrand(vendor));   // an EMPTY manual collection is not ours either
         };
         let title = `Urban Deco ${short}`;
         const ex = byTitle.get(normTitle(title));
@@ -360,6 +361,21 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
           smart: ex2 ? !!ex2.smart : true, rule: { tags: [p.range] }, ticked: !ex2 || !ex2.smart }), p.handle);
       }
     }
+  }
+  for (const c of out.values()) {
+    // a collection this import made earlier is recognised by its marker, even after it was renamed
+    const made = store.find(x => x.record && x.record.key === c.key && normBrand(x.record.vendor) === normBrand(vendor));
+    if (made) {
+      Object.assign(c, { title: made.title, status: 'exists', existing: { id: made.id, title: made.title, handle: made.handle, smart: !!made.smart }, near: undefined, clashWith: null, smart: !!made.smart, ticked: false, appMade: true });
+      continue;
+    }
+    // a name staff typed for a collection that is not made yet
+    const name = names[c.key];
+    if (!name) continue;
+    const ex = byTitle.get(normTitle(name));
+    Object.assign(c, { defaultTitle: c.title, renamed: true, title: ex ? ex.title : name, clashWith: null, near: undefined,
+      status: ex ? 'exists' : 'new', existing: ex ? { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart } : undefined,
+      smart: ex ? !!ex.smart : true, ticked: !ex || !ex.smart });
   }
   return [...out.values()];
 }

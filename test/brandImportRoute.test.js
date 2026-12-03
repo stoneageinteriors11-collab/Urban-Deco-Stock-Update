@@ -58,6 +58,7 @@ axios.post = async (url, body) => {
     for (const m of v.m) { const c = shop.collections.find(x => x.id === m.ownerId); if (c) { if (m.key === 'sort_order') c.sortOrder = null; if (m.key === 'brand') c.brand = null; } }
     return ok({ metafieldsDelete: { userErrors: [] } });
   }
+  if (/collectionUpdate/.test(q)) { const c = shop.collections.find(x => x.id === v.input.id); if (c) c.title = v.input.title; return ok({ collectionUpdate: { userErrors: [] } }); }
   if (/productVendors/.test(q)) return ok({ productVendors: { pageInfo: { hasNextPage: false }, nodes: ['Urban Deco', 'Kelston'] } });
   if (/metafieldDefinitionCreate/.test(q)) { shop.variantDefs.push(v.d); return ok({ metafieldDefinitionCreate: { createdDefinition: { id: 'd1' }, userErrors: [] } }); }
   if (/metafieldDefinitions/.test(q)) {
@@ -443,6 +444,18 @@ const t = async (name, fn) => { await fn(); n++; console.log(`  ✓ ${name}`); }
       assert(!sk.changes.some(c => c.id === id), 'unticked ones are left alone'); assert(sk.candidates.made.find(c => c.id === id).skipped);
       const { last } = await sse('/order/apply', { brandId: 249, skipIds: [id], dryRun: true });
       assert(!last.log.some(l => l.title === 'Urban Deco Kelston Skipme'), 'not in the dry run either');
+    });
+    await t('rename a collection the app made: preview, rename, undo', async () => {
+      const id = 'gid://shopify/Collection/601';
+      shop.collections.push({ id, title: 'Urban Deco Before', handle: 'before', ruleSet: null, record: { runId: 'run-20260101000000-cccccc', at: '2026-01-01T00:00:00Z', vendor: vendorName, kind: 'range', key: 'ren' }, sortOrder: null, brand: null });
+      const call = async b => { const r = await fetch(P('/collections/rename'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); return { status: r.status, j: await r.json() }; };
+      const col = () => shop.collections.find(c => c.id === id);
+      let r = await call({ collectionId: id, title: 'Urban Deco After', dryRun: true });
+      assert.strictEqual(r.status, 200, JSON.stringify(r.j)); assert.strictEqual(col().title, 'Urban Deco Before', 'preview changes nothing');
+      r = await call({ collectionId: id, title: 'Urban Deco After', dryRun: false });
+      assert.strictEqual(col().title, 'Urban Deco After'); assert(r.j.runId);
+      await sse('/undo', { runId: r.j.runId, dryRun: false });
+      assert.strictEqual(col().title, 'Urban Deco Before');
     });
     await t('Stop: the product being made is finished, the rest are not started', async () => {
       await sse('/plan', { sessionId });   // products were undone → ready again
