@@ -398,6 +398,9 @@ function matchRanges(planned, store, vendor) {
   return { ranges, keep, rerule, create, other, remove: unused.filter(c => c.record.kind === 'brand-category'), check: unused.filter(c => c.record.kind !== 'brand-category') };
 }
 
+/** "Clearance - Moda Smoke Mirrored Dressing Table": clearance listings are never imported */
+const isClearance = title => /^\s*clearance\b/i.test(String(title || ''));
+
 /** Handle for a new collection, e.g. "Urban Deco NO Side Tables" → "urban-deco-no-side-tables" */
 const handleize = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -858,7 +861,7 @@ module.exports = {
   COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
   RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,

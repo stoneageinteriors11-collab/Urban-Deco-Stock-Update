@@ -334,4 +334,10 @@ t('one CFS range = one collection: a mixed range is not split, and matching find
   assert.deepStrictEqual([m.create.map(x => x.e.title), m.rerule.map(x => x.c.id), m.remove.map(c => c.id), m.check.length], [['Urban Deco EL Assorted'], ['k'], ['d'], 0]);
 });
 
+t('products whose title starts with "Clearance" are recognised', () => {
+  assert(B.isClearance('Clearance - Moda Smoke Smoked Mirrored 2 Drawer Dressing Table'));
+  assert(B.isClearance('  CLEARANCE: Texas Oak Console Table') && B.isClearance('Clearance Wave TV Unit'));
+  assert(!B.isClearance('Texas Oak Console Table') && !B.isClearance('') && !B.isClearance(null) && !B.isClearance('The Clearance Cabinet'));
+});
+
 console.log(`\nbrandImport: ${n} passed`);

@@ -72,7 +72,7 @@
 .s-no-colour b{color:var(--warning)}.t-no-colour{background:rgba(245,158,11,.15);color:var(--warning)}
 .rimg{margin:8px 0;padding:10px 12px;border:1px dashed var(--border);border-radius:8px}
 img.rthumb{width:40px;height:40px;object-fit:cover;border-radius:4px;float:left;margin:0 8px 0 0}
-.s-needs-check b{color:var(--warning)}.t-needs-check{background:rgba(245,158,11,.15);color:var(--warning)}
+.s-clearance b{color:var(--text-muted)}.t-clearance{background:rgba(148,163,184,.15);color:var(--text-muted)}.s-needs-check b{color:var(--warning)}.t-needs-check{background:rgba(245,158,11,.15);color:var(--warning)}
 table.vt input.styleIn,table.vt input.finishIn{width:200px;padding:3px 6px}
 .explain p{margin:4px 0}.explain ul{margin:4px 0 4px 18px;padding:0}.explain li{margin:3px 0}
 table.vt{margin:8px 0;border-collapse:collapse;width:auto}table.vt th,table.vt td{padding:3px 10px;text-align:left}
@@ -463,7 +463,7 @@ function gotPlan(p) {
   renderStats(); renderRows(); renderCollections();
   ['c3', 'c4'].forEach(c => $(c).classList.remove('off'));
 }
-const STATUS_TEXT = { ready: 'Ready', 'no-colour': 'No colour', 'needs-check': 'Needs checking', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', error: 'Error', created: 'Created' };
+const STATUS_TEXT = { ready: 'Ready', 'no-colour': 'No colour', 'needs-check': 'Needs checking', 'needs-colour': 'Needs a colour', 'in-store': 'Already in store', clearance: 'Clearance (skipped)', error: 'Error', created: 'Created' };
 function renderStats() {
   const c = plan.rows.reduce((a, r) => { a[r.status] = (a[r.status] || 0) + 1; return a; }, {});
   const homeless = plan.rows.filter(r => r.noHome).length;
@@ -483,6 +483,7 @@ function renderCreateCount() {
   const lc = liveCounts;
   el.innerHTML = '<b>' + plan.rows.length + '</b> products in this brand\'s file · <b>' + (made + there) + '</b> in the store (' + made + ' made just now, ' + there + ' already there) · <b>' + left + '</b> left to create as Draft' + (left ? ' (' + parts + ')' : '')
     + (blocked ? ' · ' + blocked + ' can\'t be created yet (needs a colour or has an error — see step 2)' : '')
+    + (n('clearance') ? ' · ' + n('clearance') + ' "Clearance" product(s) skipped (never imported)' : '')
     + '<br>In Shopify: ' + (lc ? '<b>' + lc.draft + '</b> Draft waiting to be set Active' + (lc.noPhotos ? ' (' + lc.noPhotos + ' with no photos yet)' : '') + ' · <b>' + lc.active + '</b> already Active' : 'counting…');
 }
 // Imported products in Shopify by status (Draft = still to be set Active). Read from Shopify, so it stays right after a restart.

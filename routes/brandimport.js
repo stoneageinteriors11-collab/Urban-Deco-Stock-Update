@@ -472,6 +472,10 @@ function rowFor(s, p0, ctx) {
     status = 'needs-check';   // unticked until staff have looked at the Finish + Style split
     chk.warnings.unshift('Made into two options, Finish + Style, from the CFS styles — check the variant list, then tick it to create');
   }
+  if (B.isClearance(s.titles[p.handle] || p.title)) {
+    status = 'clearance';   // "Clearance - …" products are never imported
+    chk.warnings.unshift('Clearance product — skipped, it is not imported');
+  }
   // Where the product will be: existing smart collections it joins by its tags / title (real store rules),
   // plus the brand collections this import creates (ranges, brand + category)
   const tags = B.tagsFor(p, { storeTags: ctx.storeTags });
@@ -500,7 +504,7 @@ function rowFor(s, p0, ctx) {
       ? Object.fromEntries(Object.entries(origFix?.renames || {}).map(([k, r]) => [k, { ...r, to: (shaped.layout.rows.find(x => x.fileValue === r.from) || {}).finish || r.to }]))
       : origFix?.renames || {},
     needs: origFix?.needs || [], ownSkus: B.ownSkus(p), layout: shaped.layout ? shaped.layout.rows : null,
-    include: s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready' || status === 'no-colour',
+    include: status === 'clearance' ? false : s.include[p.handle] !== undefined ? s.include[p.handle] : status === 'ready' || status === 'no-colour',
   };
 }
 async function buildPlan(s, client, send = () => {}) {
@@ -515,14 +519,16 @@ async function buildPlan(s, client, send = () => {}) {
   send({ type: 'status', message: 'Reading the store\'s collections…' });
   const store = await storeCollections(client);
   const storeTags = B.storeTagSet(store);
-  const draftCols = B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, names: s.colNames });
+  // clearance products are skipped, so they must not create or fill any collection
+  const planProducts = s.products.filter(p => !B.isClearance(s.titles[p.handle] || p.title));
+  const draftCols = B.planCollections(planProducts, { vendor: s.brand.vendor, code: s.brand.code, store, names: s.colNames });
   // Range names already used by another brand's manual collection → add the brand to the name
   const rangeOwners = new Map();
   for (const c of draftCols.filter(c => c.kind === 'range' && c.status === 'exists' && !c.existing.smart)) {
     const d = await gql(client, Q_COLLECTION_VENDORS, { id: c.existing.id });
     rangeOwners.set(B.normTitle(c.title), new Set(d.collection.products.nodes.map(n => n.vendor)));
   }
-  const collections = rangeOwners.size ? B.planCollections(s.products, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
+  const collections = rangeOwners.size ? B.planCollections(planProducts, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
   attachRangeImages({ ...s, plan: { collections } });
   const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
@@ -994,6 +1000,7 @@ router.post('/create', async (req, res) => {
       const row = s.plan.rows.find(r => r.handle === h);
       const line = { handle: h, title: s.titles[h] || p.title };
       try {
+        if (row.status === 'clearance') throw Object.assign(new Error('Clearance product — skipped, not imported'), { skip: true });
         if (row.errors.length) throw Object.assign(new Error(row.errors.join(' | ')), { skip: true });
         const fix = shapedFix;
         const category = B.categoryFor(p.type, B.categoryOrder(p));
