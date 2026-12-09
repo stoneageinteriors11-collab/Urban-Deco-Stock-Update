@@ -65,7 +65,7 @@ function similarVendors(vendor, storeVendors) {
 /** Two-letter code for the "Urban Deco XX {Category}" collections */
 const KNOWN_CODES = { 'modum': 'MO', 'alf italia': 'AI', 'giner y colomer': 'GC', 'eleonora': 'EL', 'kelston house': 'KH',
   'nordal': 'NO', 'willis and gambier': 'WG', 'mindy brownes': 'MB', 'house nordic': 'HN', 'actona': 'AC', 'j line': 'JL',
-  'richmond interiors': 'RI', 'livingfurn': 'LF' };
+  'richmond interiors': 'RI', 'livingfurn': 'LF', 'humz': 'UD', 'urban deco': 'UD' };
 function brandCode(vendor) {
   const n = normBrand(vendor);
   if (KNOWN_CODES[n]) return KNOWN_CODES[n];
@@ -284,6 +284,8 @@ const isBrandCategoryRange = short => CATEGORY_WORDS.test(short) && !/\b(bedroom
  */
 function planCollections(products, { vendor, code, store = [], rangeOwners = new Map(), names = {} }) {
   store = store.map(withRules);
+  // code UD = Urban Deco's own brand (Humz): its collections are "Urban Deco {Range}", never with a code, and an existing one is used as it is
+  const own = normBrand(code) === 'ud';
   const byTitle = new Map(store.map(c => [normTitle(c.title), c]));
   // existing smart collections that take a product by this tag alone ("Bar Table and Stools" takes tag Barstools OR …)
   const byTag = new Map();
@@ -330,7 +332,7 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
       if (isBrandCategoryRange(short)) {
         // brand + category: "Urban Deco NO Side Tables" = tag (the product's main category) + vendor
         // one CFS range = one collection, named like CFS with the brand code: "Urban Deco EL Assorted" (tag = the CFS range)
-        const title = `Urban Deco ${code} ${short}`;
+        const title = own ? `Urban Deco ${short}` : `Urban Deco ${code} ${short}`;
         add(`bc:${normTitle(title)}`, () => {
           const ex = byTitle.get(normTitle(title));
           return { key: `bc:${normTitle(title)}`, kind: 'brand-category', group: 'range', title, cfsRange: p.range,
@@ -348,7 +350,7 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
         };
         let title = `Urban Deco ${short}`;
         const ex = byTitle.get(normTitle(title));
-        const clash = !!ex && !owned(ex);   // name taken by another brand's range → add the brand code, like the store's own ("Urban Deco LT Roma")
+        const clash = !own && !!ex && !owned(ex);   // name taken by another brand's range → add the brand code, like the store's own ("Urban Deco LT Roma")
         if (clash) title = `Urban Deco ${code} ${short}`;
         const ex2 = byTitle.get(normTitle(title)) || store.find(ours) || null;
         add(`rg:${normTitle(title)}`, () => ({ key: `rg:${normTitle(title)}`, kind: 'range', group: 'range', title: ex2 ? ex2.title : title, cfsRange: p.range,

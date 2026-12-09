@@ -340,4 +340,19 @@ t('products whose title starts with "Clearance" are recognised', () => {
   assert(!B.isClearance('Texas Oak Console Table') && !B.isClearance('') && !B.isClearance(null) && !B.isClearance('The Clearance Cabinet'));
 });
 
+t('Urban Deco own brand (code UD, Humz): no code in the names, an existing collection is used, not duplicated', () => {
+  const humz = { ...bed, range: 'Humz Milan Beige Marble', vendor: 'Humz' };
+  const manual = { id: 'gid://shopify/Collection/9', title: 'Urban Deco Milan Beige Marble', handle: 'urban-deco-milan-beige-marble', smart: false, tags: [], vendors: [] };
+  const owners = new Map([[B.normTitle(manual.title), new Set(['Urban Deco'])]]);
+  const a = B.planCollections([humz], { vendor: 'Humz', code: 'UD', store: [manual], rangeOwners: owners }).find(c => c.kind === 'range');
+  assert.strictEqual(a.title, 'Urban Deco Milan Beige Marble'); assert.strictEqual(a.status, 'exists'); assert.strictEqual(a.ticked, true, 'new products are added to it');
+  assert(!a.clashWith, 'no "another brand" clash');
+  const b = B.planCollections([humz], { vendor: 'Humz', code: 'UD', store: [] }).find(c => c.kind === 'range');
+  assert.strictEqual(b.title, 'Urban Deco Milan Beige Marble'); assert.strictEqual(b.status, 'new');
+  // any other brand still gets its code when the name is taken
+  const c = B.planCollections([humz], { vendor: 'Humz', code: 'HU', store: [manual], rangeOwners: owners }).find(c => c.kind === 'range');
+  assert.strictEqual(c.title, 'Urban Deco HU Milan Beige Marble');
+  assert.strictEqual(B.brandCode('Humz'), 'UD');
+});
+
 console.log(`\nbrandImport: ${n} passed`);
