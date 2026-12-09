@@ -403,6 +403,9 @@ function matchRanges(planned, store, vendor) {
 /** "Clearance - Moda Smoke Mirrored Dressing Table": clearance listings are never imported */
 const isClearance = title => /^\s*clearance\b/i.test(String(title || ''));
 
+/** The vendor the products get in Shopify. Urban Deco's own brand (code UD, i.e. Humz) is always "Urban Deco". */
+const productVendor = brand => (normBrand(brand?.code) === 'ud' ? COLLECTION_BRAND : brand.vendor);
+
 /** Handle for a new collection, e.g. "Urban Deco NO Side Tables" → "urban-deco-no-side-tables" */
 const handleize = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -806,6 +809,55 @@ function collectionVendor(c, vendors) {
 }
 const collectionKind = c => c.record?.kind || ((c.vendors || []).length ? 'brand-category' : 'range');
 /**
+ * Urban Deco's OWN brand (code UD, e.g. Humz): its collections belong with the store's own "Urban Deco …" collections
+ * (numbered from 1), not at the end of the store. They go straight after the last of those, and every collection that
+ * comes after moves along in the SAME order (the numbers already in use are handed out again in the new order, so
+ * running it twice changes nothing the second time).
+ * The own block = the numbers from the lowest up to ownEnd; without ownEnd, up to the first collection that belongs to a supplier brand.
+ * Returns null when no own block is found (the normal plan is used then).
+ */
+function sortPlanOwn(cols, vendor, vendors, { extraIds = [], skipIds = [], newOnly = false, ownEnd = null } = {}) {
+  const extra = new Set(extraIds), skip = new Set(skipIds);
+  const title = c => String(c.title || '');
+  const byOrder = (a, b) => sortNum(a) - sortNum(b) || title(a).localeCompare(title(b));
+  const byPlace = (a, b) => (collectionKind(a) === 'range' ? 0 : 1) - (collectionKind(b) === 'range' ? 0 : 1) || title(a).localeCompare(title(b));
+  // this brand's collections: the ones the app made, and numbered ones whose rules point at the brand (e.g. tag "Humz …")
+  const isMine = c => c.record?.vendor === vendor || (sortNum(c) != null && collectionVendor(c, vendors) === vendor);
+  // those are (re)placed; while creating collections only the ones not made yet
+  const moving = cols.filter(c => !(c.id && skip.has(c.id)) && ((c.id && extra.has(c.id)) || (isMine(c) && (!newOnly || !c.id)))).sort(byPlace);
+  const movingSet = new Set(moving);
+  const numbered = cols.filter(c => sortNum(c) != null).sort(byOrder);
+  const rest = numbered.filter(c => !movingSet.has(c));
+  let end = Number(ownEnd) > 0 ? Number(ownEnd) : null;
+  if (end == null) {
+    let i = 0;
+    while (i < rest.length && !rest[i].record && !collectionVendor(rest[i], vendors)) i++;
+    end = i ? sortNum(rest[i - 1]) : null;
+  }
+  if (end == null) return null;
+  const cut = rest.filter(c => sortNum(c) <= end).length;
+  if (!cut) return null;
+  const seq = [...rest.slice(0, cut), ...moving, ...rest.slice(cut)];
+  const pool = numbered.map(sortNum);
+  const top = pool.length ? pool[pool.length - 1] : 0;
+  for (let k = 1; k <= moving.filter(c => sortNum(c) == null).length; k++) pool.push(top + k);
+  const changes = []; let others = 0;
+  seq.forEach((c, i) => {
+    const n = pool[i], from = sortNum(c), placed = from == null;
+    const brandTo = movingSet.has(c) && (placed || !String(c.brand || '').trim()) ? COLLECTION_BRAND : (c.brand ?? null);
+    const brandChanged = brandTo !== (c.brand ?? null);
+    if (!placed && n === from && !brandChanged) return;
+    if (!movingSet.has(c)) others++;
+    changes.push({ id: c.id, key: c.key || null, title: title(c), from: c.sortOrder ?? null, to: n, brandFrom: c.brand ?? null, brandTo, placed });
+  });
+  changes.sort((a, b) => (b.placed - a.placed) || a.to - b.to);
+  const lastOwn = pool[cut - 1];
+  const notices = [`Urban Deco's own collections are numbered ${sortNum(rest[0])}–${lastOwn} (${cut} collections). The ${moving.length} ${vendor} collection(s) go straight after #${lastOwn}`
+    + (others ? `; ${others} collection(s) that come after them move along in the same order.` : '.')];
+  return { vendor, changes, notices, own: true, block: { count: cut, start: sortNum(rest[0]), end: lastOwn, newEnd: pool[cut + moving.length - 1] ?? lastOwn } };
+}
+
+/**
  * Work out the sort numbers so a brand's collections stay together:
  *  - the brand's existing collections keep their numbers (or are made gap-free with closeGaps);
  *  - collections the app made for the brand (or ones staff tick in extraIds) that have no number go at the END of the
@@ -814,7 +866,8 @@ const collectionKind = c => c.record?.kind || ((c.vendors || []).length ? 'brand
  *  - ticked collections that belong to no known brand go after everything, with no shifting.
  * Returns { changes:[{id,key,title,from,to,brandFrom,brandTo,placed}], notices, block }.
  */
-function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [], skipIds = [], newOnly = false } = {}) {
+function sortPlan(cols, vendor, vendors, { closeGaps = false, extraIds = [], skipIds = [], newOnly = false, own = false, ownEnd = null } = {}) {
+  if (own) { const r = sortPlanOwn(cols, vendor, vendors, { extraIds, skipIds, newOnly, ownEnd }); if (r) return r; }
   const extra = new Set(extraIds), skip = new Set(skipIds);
   const title = c => String(c.title || '');
   const byOrder = (a, b) => sortNum(a) - sortNum(b) || title(a).localeCompare(title(b));
@@ -863,7 +916,7 @@ module.exports = {
   COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, productVendor, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
   RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,

@@ -242,6 +242,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <div class="row">
       <button class="btn secondary" onclick="loadOrder()">↻ Check order</button>
       <label class="chk"><input type="checkbox" id="ordGaps" onchange="loadOrder()"> Close gaps left by deleted collections</label>
+      <label class="chk" id="ordOwnWrap" style="display:none" title="Urban Deco's own collections are numbered from 1. The Humz collections go right after the last one, and the rest move along. Leave empty to detect it, or type the last number (e.g. 62)."><span class="small">Urban Deco's own collections end at number</span> <input type="text" id="ordOwnEnd" placeholder="auto" style="width:70px;min-width:0" onchange="loadOrder()"></label>
       <label class="chk"><input type="checkbox" id="ordDry" checked> Dry run</label>
       <button class="btn" id="ordBtn" onclick="applyOrder()">Apply order</button>
       <button class="btn danger hidden" id="ordStop" onclick="stopRun()">■ Stop</button>
@@ -361,7 +362,7 @@ function resetLiveView() {
   for (const id of ['revRows', 'pubRows', 'ordRows', 'ordLog']) $(id).innerHTML = '';
   for (const id of ['revStatus', 'pubStatus', 'ordStatus']) setStatus(id, ''); $('revProg').textContent = ''; $('pubProg').textContent = '';
   $('ordCands').innerHTML = ''; $('ordCands').classList.add('hidden');
-  $('ordGaps').checked = false; $('ordDry').checked = true;
+  $('ordGaps').checked = false; $('ordDry').checked = true; $('ordOwnEnd').value = ''; $('ordOwnWrap').style.display = 'none';
   liveCounts = null;
   for (const k of ['create', 'review', 'publish', 'match']) csvReset(k);
   $('matchLog').innerHTML = ''; setStatus('matchStatus', ''); $('matchDry').checked = true;
@@ -862,9 +863,11 @@ async function loadOrder() {
   if (!id) return setStatus('ordStatus', 'Find the brand first', 'err');
   const extra = [...document.querySelectorAll('.ordSel:checked')].map(c => c.value);
   const skip = [...document.querySelectorAll('.ordMade:not(:checked)')].map(c => c.value);
+  const isUD = String(session?.brand?.code || '').toUpperCase() === 'UD';
+  $('ordOwnWrap').style.display = isUD ? '' : 'none';
   setStatus('ordStatus', 'Checking the collections in Shopify…');
   try {
-    const r = await fetch(`${API}/order/plan?brandId=${id}&closeGaps=${$('ordGaps').checked ? 1 : 0}&extra=${encodeURIComponent(extra.join(','))}&skip=${encodeURIComponent(skip.join(','))}`);
+    const r = await fetch(`${API}/order/plan?brandId=${id}&ownEnd=${encodeURIComponent(isUD ? $('ordOwnEnd').value.trim() : '')}&closeGaps=${$('ordGaps').checked ? 1 : 0}&extra=${encodeURIComponent(extra.join(','))}&skip=${encodeURIComponent(skip.join(','))}`);
     const j = await r.json(); if (!r.ok) throw new Error(j.error);
     const b = j.block;
     $('ordRows').innerHTML = j.changes.map(c => `<tr><td>${esc(c.title)}</td><td>${c.placed ? '<span class="muted">none</span>' : esc(c.from)} → <b>${esc(c.to)}</b></td>
@@ -890,7 +893,7 @@ async function applyOrder() {
   const skipIds = [...document.querySelectorAll('.ordMade:not(:checked)')].map(c => c.value);
   $('ordBtn').disabled = true; $('ordStop').classList.remove('hidden'); $('ordLog').innerHTML = '';
   try {
-    await stream(`${API}/order/apply`, { brandId: id, closeGaps: $('ordGaps').checked, extraIds, skipIds, dryRun }, ev => {
+    await stream(`${API}/order/apply`, { brandId: id, closeGaps: $('ordGaps').checked, extraIds, skipIds, dryRun, ownEnd: String(session?.brand?.code || '').toUpperCase() === 'UD' ? $('ordOwnEnd').value.trim() : '' }, ev => {
       if (ev.type === 'item') { setStatus('ordStatus', `${ev.done} / ${ev.total}`); $('ordLog').insertAdjacentHTML('beforeend', `<tr><td>${esc(ev.title)}</td><td><span class="tag t-${ev.status}">${ev.status}</span></td><td class="small">${esc(ev.result)}</td></tr>`); }
       else if (ev.type === 'error') setStatus('ordStatus', ev.message, 'err');
       else if (ev.type === 'done') setStatus('ordStatus', ev.nothing ? 'Nothing to change.' : ev.dryRun ? 'Dry run finished — nothing changed. Untick Dry run to apply.' : `Done. Run ${ev.runId} saved (CSV log and Undo in step 6).`, 'ok');

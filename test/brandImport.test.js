@@ -355,4 +355,28 @@ t('Urban Deco own brand (code UD, Humz): no code in the names, an existing colle
   assert.strictEqual(B.brandCode('Humz'), 'UD');
 });
 
+t('Urban Deco own brand order: Humz goes after the store own Urban Deco collections, the rest move along in the same order', () => {
+  const mk = (title, n, rec) => ({ id: rec ? 'gid://c/' + title : 'gid://c/' + title, title, sortOrder: n == null ? null : String(n), brand: 'Urban Deco', tags: [], vendors: [], record: rec ? { vendor: rec, kind: 'range' } : null });
+  const cols = [mk('UD Milan White', 1), mk('UD Milan Grey', 2), mk('UD Foster Sofa', 3), mk('HN Osaka', 4, 'House Nordic'), mk('HN Kyoto', 5, 'House Nordic'),
+    mk('Urban Deco HU B', 10, 'Humz'), mk('Urban Deco HU A', 11, 'Humz'), { ...mk('Urban Deco HU New', null, 'Humz'), id: null, key: 'rg:new' }];
+  const vendors = ['House Nordic', 'Humz'];
+  const run = c => B.sortPlan(c, 'Humz', vendors, { own: true });
+  const p = run(cols);
+  const to = Object.fromEntries(p.changes.map(c => [c.title, c.to]));
+  assert.deepStrictEqual(to, { 'Urban Deco HU A': 4, 'Urban Deco HU B': 5, 'Urban Deco HU New': 10, 'HN Osaka': 11, 'HN Kyoto': 12 });
+  assert(p.notices[0].includes('1–3') && p.own);
+  // second run on the result: nothing left to change
+  const applied = cols.map(c => { const ch = p.changes.find(x => x.title === c.title); return ch ? { ...c, sortOrder: String(ch.to), id: c.id || 'gid://c/new' } : c; });
+  assert.strictEqual(run(applied).changes.length, 0);
+  // the typed end number is used; a wrong one that finds nothing falls back to the normal plan
+  assert.strictEqual(B.sortPlan(cols, 'Humz', vendors, { own: true, ownEnd: 2 }).block.end, 2);
+});
+
+t('products of Urban Deco own brand (UD / Humz) get the vendor Urban Deco; other brands keep theirs', () => {
+  assert.strictEqual(B.productVendor({ vendor: 'Humz', code: 'UD' }), 'Urban Deco');
+  assert.strictEqual(B.productVendor({ vendor: 'Humz', code: 'ud' }), 'Urban Deco');
+  assert.strictEqual(B.productVendor({ vendor: 'Kelston House', code: 'KH' }), 'Kelston House');
+  assert.strictEqual(B.productVendor({ vendor: 'Humz' }), 'Humz');
+});
+
 console.log(`\nbrandImport: ${n} passed`);

@@ -479,7 +479,7 @@ function rowFor(s, p0, ctx) {
   // Where the product will be: existing smart collections it joins by its tags / title (real store rules),
   // plus the brand collections this import creates (ranges, brand + category)
   const tags = B.tagsFor(p, { storeTags: ctx.storeTags });
-  const homes = B.homesFor({ title: s.titles[p.handle] || p.title, tags, vendor: s.brand.vendor, type: category?.name || p.type }, ctx.store || []);
+  const homes = B.homesFor({ title: s.titles[p.handle] || p.title, tags, vendor: B.productVendor(s.brand), type: category?.name || p.type }, ctx.store || []);
   const planned = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.group !== 'other' && c.status !== 'exists' && c.ticked).map(c => c.title);
   const manualExisting = (ctx.collections || []).filter(c => c.products.includes(p.handle) && c.status === 'exists' && !c.existing.smart).map(c => c.existing.title);
   const collections = [...new Set([...homes.category, ...manualExisting, ...planned.map(t => `${t} (new)`), ...homes.room])];
@@ -718,7 +718,7 @@ router.post('/collections', async (req, res) => {
     let sp = null;
     if (willCreate.length) {
       const pseudo = willCreate.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor: s.brand.vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
-      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors(), { newOnly: true });
+      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors(), { newOnly: true, own: B.normBrand(s.brand.code) === 'ud' });
       const real = sp.changes.filter(x => x.id);
       const moved = real.filter(x => !x.placed).length;
       const head = { title: 'Collection order', kind: 'order', smart: false, status: dryRun ? 'dry_run' : 'ok',
@@ -840,7 +840,7 @@ router.post('/collections/match', async (req, res) => {
       const items = m.create.map(({ e }) => ({ ...e, smart: true, rule: { tags: [e.cfsRange] } }));
       const removing = new Set(removals.map(r => r.c.id));
       const pseudo = items.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
-      const sp = B.sortPlan([...store.filter(x => !removing.has(x.id)), ...pseudo], vendor, brandVendors(), { newOnly: true });
+      const sp = B.sortPlan([...store.filter(x => !removing.has(x.id)), ...pseudo], vendor, brandVendors(), { newOnly: true, own: B.normBrand(s.brand.code) === 'ud' });
       const real = sp.changes.filter(x => x.id);
       if (!dryRun && real.length) await applySortChanges(client, run, real);
       const pubs = wantPublish ? await refPublications(client) : null;
@@ -1018,7 +1018,7 @@ router.post('/create', async (req, res) => {
           line.photoSource = photo.fromExport.length ? `photos from export file for CFS product(s) ${photo.fromExport.join(', ')}` : photo.feedSource;
           if (!pl.ok || !photos.length) throw Object.assign(new Error(`No usable photos: ${(pl.errors || []).join(' | ') || 'none found'} — product would be skipped`), { skip: true });
           const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
-            title: s.titles[h], vendor: s.brand.vendor, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
+            title: s.titles[h], vendor: B.productVendor(s.brand), barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
           line.preview = { status: input.status, productType: input.productType, category: category?.name, tags: input.tags, options: input.productOptions,
             variants: input.variants.map(v => ({ sku: v.sku, options: v.optionValues.map(o => o.name).join(' / '), price: v.price, barcode: v.barcode || v.barcodes?.[0]?.value || '',
               quantity: v.inventoryQuantities?.[0]?.quantity ?? null, metafields: v.metafields.map(m => `${m.key}=${m.value}`).join('; ') })),
@@ -1041,7 +1041,7 @@ router.post('/create', async (req, res) => {
           // 2. productSet (DRAFT, no photos)
           const record = { runId: run.id, at: new Date().toISOString(), source: s.source, brandId: s.brand.id, checked: false };
           const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
-            title: s.titles[h], vendor: s.brand.vendor, record, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
+            title: s.titles[h], vendor: B.productVendor(s.brand), record, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
           const d = await gql(client, M_PRODUCT_SET, { input });
           errs(d.productSet, 'Creating the product');
           const product = d.productSet.product;
@@ -1140,27 +1140,36 @@ router.post('/retry-photos', async (req, res) => {
 
 // ── Review & go live ─────────────────────────────────────────────────────────
 const parseRecord = n => { try { return n?.value ? JSON.parse(n.value) : null; } catch (_) { return null; } };
-async function importedProducts(client, vendor, { status } = {}) {
-  const out = [];
-  let after = null;
-  const q = `vendor:${quote(vendor)}${status ? ` status:${status}` : ''}`;
-  do {
-    const d = await gql(client, Q_VENDOR_PRODUCTS, { q, after });
-    for (const n of d.products.nodes) {
-      const rec = parseRecord(n.importRecord);
-      if (!rec || n.vendor !== vendor) continue;
-      out.push({ id: n.id, handle: n.handle, title: n.title, status: n.status, createdAt: n.createdAt, photos: n.mediaCount?.count ?? null,
-        variants: n.variantsCount?.count ?? null, stock: n.totalInventory, runId: rec.runId, checked: !!rec.checked, adminUrl: adminUrl('products', n.id), record: rec, mfId: n.importRecord.id });
-    }
-    after = d.products.pageInfo.hasNextPage ? d.products.pageInfo.endCursor : null;
-  } while (after);
+// b = the saved brand. Urban Deco's own brand (code UD) makes products with vendor "Urban Deco" (earlier ones may still say the
+// brand name), so for it recently created "Urban Deco" products are read too and only those made for THIS brand are kept (the import marker has the brand id).
+async function importedProducts(client, b, { status } = {}) {
+  const own = B.normBrand(b.code) === 'ud';
+  const since = new Date(b.addedAt ? Date.parse(b.addedAt) - 864e5 : Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+  const queries = [`vendor:${quote(b.vendor)}`, ...(own ? [`vendor:${quote(B.COLLECTION_BRAND)} created_at:>=${since}`] : [])]
+    .map(q => q + (status ? ` status:${status}` : ''));
+  const out = [], seen = new Set();
+  for (const q of queries) {
+    let after = null;
+    do {
+      const d = await gql(client, Q_VENDOR_PRODUCTS, { q, after });
+      for (const n of d.products.nodes) {
+        const rec = parseRecord(n.importRecord);
+        if (!rec || seen.has(n.id)) continue;
+        if (!(n.vendor === b.vendor || (own && n.vendor === B.COLLECTION_BRAND && Number(rec.brandId) === Number(b.id)))) continue;
+        seen.add(n.id);
+        out.push({ id: n.id, handle: n.handle, title: n.title, status: n.status, createdAt: n.createdAt, photos: n.mediaCount?.count ?? null,
+          variants: n.variantsCount?.count ?? null, stock: n.totalInventory, runId: rec.runId, checked: !!rec.checked, adminUrl: adminUrl('products', n.id), record: rec, mfId: n.importRecord.id });
+      }
+      after = d.products.pageInfo.hasNextPage ? d.products.pageInfo.endCursor : null;
+    } while (after);
+  }
   return out;
 }
 router.get('/review', async (req, res) => {
   try {
     const b = brands.getBrand(req.query.brandId);
     if (!b) throw new Error('Unknown brand');
-    res.json({ products: await importedProducts(graphqlClient(), b.vendor) });
+    res.json({ products: await importedProducts(graphqlClient(), b) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 // Counts for step 4: this brand's imported products in Shopify by status (Draft = still to be set Active)
@@ -1168,7 +1177,7 @@ router.get('/review/summary', async (req, res) => {
   try {
     const b = brands.getBrand(req.query.brandId);
     if (!b) throw new Error('Unknown brand');
-    const list = await importedProducts(graphqlClient(), b.vendor);
+    const list = await importedProducts(graphqlClient(), b);
     res.json({ total: list.length, draft: list.filter(p => p.status === 'DRAFT').length, active: list.filter(p => p.status === 'ACTIVE').length,
       noPhotos: list.filter(p => p.status === 'DRAFT' && p.photos === 0).length });
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -1213,13 +1222,16 @@ router.post('/activate', async (req, res) => {
         // a product still being made has no photos yet — never put it live like that
         if (p.mediaCount?.count === 0) throw Object.assign(new Error('No photos yet — left as Draft (it may still be being made; if it stays at 0 photos use "Retry photos")'), { skip: true });
         if (!rec.checked) { counts.notChecked++; line.warning = 'not ticked as checked'; }
-        if (dryRun) { counts.would++; line.status = 'dry_run'; line.message = `Would set to Active${line.warning ? ' (not ticked as checked yet)' : ''}`; }
+        // Urban Deco's own brand (Humz): products made earlier under the vendor "Humz" get "Urban Deco" now
+        const ownBrand = brands.getBrand(rec.brandId);
+        const fixVendor = !!ownBrand && B.normBrand(ownBrand.code) === 'ud' && p.vendor !== B.COLLECTION_BRAND;
+        if (dryRun) { counts.would++; line.status = 'dry_run'; line.message = `Would set to Active${fixVendor ? ` and change the vendor ${p.vendor} → ${B.COLLECTION_BRAND}` : ''}${line.warning ? ' (not ticked as checked yet)' : ''}`; }
         else {
-          const d = await gql(client, M_PRODUCT_STATUS, { product: { id, status: 'ACTIVE' } });
+          const d = await gql(client, M_PRODUCT_STATUS, { product: { id, status: 'ACTIVE', ...(fixVendor ? { vendor: B.COLLECTION_BRAND } : {}) } });
           errs(d.productUpdate, 'Setting Active');
-          run.entries.push({ type: 'status', productId: id, handle: p.handle, before: 'DRAFT', after: 'ACTIVE' });
+          run.entries.push({ type: 'status', productId: id, handle: p.handle, before: 'DRAFT', after: 'ACTIVE', ...(fixVendor ? { vendorBefore: p.vendor } : {}) });
           saveRunRecord(run);
-          counts.activated++; line.status = 'ok'; line.message = 'Set to Active';
+          counts.activated++; line.status = 'ok'; line.message = 'Set to Active' + (fixVendor ? ` (vendor ${p.vendor} → ${B.COLLECTION_BRAND})` : '');
         }
       } catch (e) {
         if (e.skip) { counts.skipped++; line.status = 'skipped'; } else { counts.failed++; line.status = 'error'; logRunError('brand import: activate', { handle: line.handle }, e); }
@@ -1314,7 +1326,8 @@ async function orderPlan(brandId, query = {}) {
   const vendors = brandVendors();
   const extraIds = String(query.extra || '').split(',').filter(Boolean);
   const skipIds = String(query.skip || '').split(',').filter(Boolean);
-  const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds, skipIds });
+  const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds, skipIds,
+    own: B.normBrand(b.code) === 'ud', ownEnd: query.ownEnd || null });   // Urban Deco's own brand: placed after the store's own Urban Deco collections
   const noSort = cols.filter(c => B.sortNum(c) == null);
   const made = noSort.filter(c => c.record?.vendor === b.vendor).map(c => ({ id: c.id, title: c.title, kind: B.collectionKind(c), skipped: skipIds.includes(c.id) }))
     .sort((a, z) => (a.kind === 'range' ? 0 : 1) - (z.kind === 'range' ? 0 : 1) || a.title.localeCompare(z.title));
@@ -1335,7 +1348,7 @@ router.post('/order/apply', async (req, res) => {
   const stopId = newId('stop');
   send({ type: 'run', runId: stopId });
   try {
-    const { b, client, plan } = await orderPlan(req.body?.brandId, { closeGaps: !!req.body?.closeGaps, extra: (req.body?.extraIds || []).join(','), skip: (req.body?.skipIds || []).join(',') });
+    const { b, client, plan } = await orderPlan(req.body?.brandId, { closeGaps: !!req.body?.closeGaps, extra: (req.body?.extraIds || []).join(','), skip: (req.body?.skipIds || []).join(','), ownEnd: req.body?.ownEnd });
     if (!plan.changes.length) { send({ type: 'done', dryRun, nothing: true, runId: null, log: [] }); sse.end(); return; }
     const run = startRunRecord('order', { brand: { id: b.id, vendor: b.vendor } });
     let n = 0;
@@ -1380,7 +1393,7 @@ router.post('/runs/rebuild', async (req, res) => {
       if (at && at < run.createdAt) run.createdAt = at;
       return run;
     };
-    for (const p of await importedProducts(client, b.vendor)) {
+    for (const p of await importedProducts(client, b)) {
       const run = runFor(p.runId, 'products', p.record?.at);
       if (run) run.entries.push({ type: 'product', productId: p.id, handle: p.handle, title: p.title });
     }
@@ -1448,7 +1461,7 @@ router.post('/undo', async (req, res) => {
           else { const d = await gql(client, M_COLLECTION_DELETE, { input: { id: e.collectionId } }); errs(d.collectionDelete, 'Deleting'); line.status = 'ok'; line.message = 'Deleted'; e.undoneAt = new Date().toISOString(); }
         } else if (e.type === 'status') {
           if (dryRun) { line.status = 'dry_run'; line.message = 'Would set back to Draft'; }
-          else { const d = await gql(client, M_PRODUCT_STATUS, { product: { id: e.productId, status: e.before || 'DRAFT' } }); errs(d.productUpdate, 'Setting Draft'); line.status = 'ok'; line.message = 'Set back to Draft'; e.undoneAt = new Date().toISOString(); }
+          else { const d = await gql(client, M_PRODUCT_STATUS, { product: { id: e.productId, status: e.before || 'DRAFT', ...(e.vendorBefore ? { vendor: e.vendorBefore } : {}) } }); errs(d.productUpdate, 'Setting Draft'); line.status = 'ok'; line.message = 'Set back to Draft'; e.undoneAt = new Date().toISOString(); }
         } else if (e.type === 'rerule') {
           const cur = (await storeCollections(client)).find(x => x.id === e.collectionId);
           if (!cur) { line.status = 'skipped'; line.message = 'Collection no longer exists'; e.undoneAt = new Date().toISOString(); }
