@@ -42,7 +42,7 @@
   .stat { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; cursor: pointer; }
   .stat.on { border-color: var(--accent); }
   .stat b { font-size: 20px; display: block; } .stat span { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
-  .s-ready b { color: var(--success); } .s-needs-colour b { color: var(--warning); } .s-error b, .s-in-store b { color: var(--danger); } .s-created b { color: var(--info); }
+  .s-ready b { color: var(--success); } .s-needs-colour b { color: var(--warning); } .s-error b, .s-in-store b { color: var(--danger); } .s-created b { color: var(--info); } .s-col-new b { color: var(--info); } .s-col-exists b { color: var(--success); } .s-col-near b { color: var(--warning); }
   table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
   th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); z-index: 1; }
   td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -156,6 +156,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
       <div class="row"><input type="file" id="rangeFile" accept=".csv,.xlsx,.xls"><button class="btn secondary small" onclick="uploadRangeImages()">📤 Upload ranges file</button></div>
       <div id="rangeImgStatus" class="small muted"></div>
     </div>
+    <div class="stats" id="colStats"></div>
     <div class="scroll"><table><thead><tr><th></th><th>Collection</th><th>Kind</th><th>Status</th><th>Products</th><th>How</th></tr></thead><tbody id="colRows"></tbody></table></div>
     <details><summary id="otherSummary">Other category names (not needed, unticked)</summary>
       <div class="scroll"><table><tbody id="colOther"></tbody></table></div></details>
@@ -409,7 +410,8 @@ function resetPlanView() {
   $('detail').innerHTML = '';
   $('fText').value = '';
   for (const id of ['fType', 'fCfs', 'fRange']) $(id).innerHTML = `<option value="">${{ fType: 'All categories', fCfs: 'All CFS categories', fRange: 'All ranges' }[id]}</option>`;
-  for (const id of ['planRows', 'colRows', 'colOther', 'colLog', 'createLog']) $(id).innerHTML = '';
+  colFilter = '';
+  for (const id of ['planRows', 'colRows', 'colStats', 'colOther', 'colLog', 'createLog']) $(id).innerHTML = '';
   for (const id of ['planStatus', 'colStatus', 'createStatus']) setStatus(id, '');
   $('planStats').innerHTML = ''; $('selCount').textContent = ''; $('createCount').textContent = '';
   if ($('createBar')) $('createBar').style.width = '0';
@@ -625,7 +627,7 @@ const HOW = c => c.status === 'exists'
 const HOMELESS = c => c.kind === 'category' && c.withoutHome ? `<div class="warnl small">⚠ ${c.withoutHome} product(s) with no existing category collection — tick this if they need one</div>` : '';
 function colRow(c) {
   const near = c.status === 'near' ? `<label class="chk small"><input type="checkbox" id="use_${esc(c.key)}"> use "${esc(c.near.title)}" instead</label>` : '';
-  return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
+  return `<tr><td><input type="checkbox" class="colSel" value="${esc(c.key)}" onchange="colTick(this.value, this.checked)" ${c.ticked ? 'checked' : ''} ${c.status === 'created' ? 'disabled' : ''}></td>
     <td>${c.image ? `<img class="rthumb" src="${esc(c.image.src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<b>${esc(c.title)}</b> <a href="#" class="small colRename" data-key="${esc(c.key)}" onclick="renameCol(this.dataset.key);return false">Rename</a>${c.renamed ? `<div class="muted small">Your name (suggested: ${esc(c.defaultTitle)})</div>` : ''}${c.image ? '' : c.imageMissing ? '<div class="warnl small">No picture: range not in the ranges file</div>' : ''}${c.cfsRange ? `<div class="muted small">CFS range: ${esc(c.cfsRange)}</div>` : ''}${c.clashWith ? `<div class="warnl small">"${esc(c.clashWith)}" is another brand's — brand code added to the name</div>` : ''}</td>
     <td class="small">${esc(c.kind)}</td><td><span class="tag t-${c.status}">${c.status}</span></td><td>${c.products.length}</td><td class="small">${esc(HOW(c))} ${near}${HOMELESS(c)}</td></tr>`;
 }
@@ -645,16 +647,30 @@ async function uploadRangeImages() {
     rangeImgText(j, plan ? ` — ${j.matched} collection(s) here have a picture${j.missing.length ? `; not in the file: ${esc(j.missing.join(', '))}` : ''}` : '');
   } catch (e) { $('rangeImgStatus').innerHTML = `<span class="errl">${esc(e.message)}</span>`; }
 }
+// Step 3 cards: click one to see only the NEW collections, only the ones that ALREADY EXIST, etc.
+let colFilter = '';
+const COL_STATUS = { new: 'New (will be created)', exists: 'Already exist', near: 'Similar one exists', created: 'Created just now' };
+const colTickedCount = () => plan.collections.filter(c => c.ticked && c.status !== 'created').length;
+function colTick(key, on) {   // the tick is kept in the data, so a row hidden by a card filter keeps it
+  const c = plan && plan.collections.find(x => x.key === key); if (c) c.ticked = on;
+  const e = document.getElementById('colTicked'); if (e) e.textContent = colTickedCount();
+}
 function renderCollections() {
   rangeImgText(plan.rangeImages);
   const main = plan.collections.filter(c => c.group !== 'other'), other = plan.collections.filter(c => c.group === 'other');
   const order = { range: 0, 'brand-category': 1, category: 2 };
-  $('colRows').innerHTML = main.sort((a, b) => order[a.kind] - order[b.kind] || a.title.localeCompare(b.title)).map(colRow).join('');
+  const cnt = s => main.filter(c => c.status === s).length;
+  if (colFilter && !cnt(colFilter)) colFilter = '';
+  $('colStats').innerHTML = [['', 'All', main.length], ...Object.keys(COL_STATUS).filter(cnt).map(k => [k, COL_STATUS[k], cnt(k)])]
+    .map(([k, l, n]) => `<div class="stat s-col-${k} ${colFilter === k ? 'on' : ''}" onclick="colFilter='${k}';renderCollections()"><b>${n}</b><span>${l}</span></div>`).join('')
+    + `<div class="stat" style="cursor:default"><b id="colTicked">${colTickedCount()}</b><span>Ticked (all lists)</span></div>`;
+  const shown = colFilter ? main.filter(c => c.status === colFilter) : main;
+  $('colRows').innerHTML = shown.sort((a, b) => order[a.kind] - order[b.kind] || a.title.localeCompare(b.title)).map(colRow).join('');
   $('colOther').innerHTML = other.sort((a, b) => b.products.length - a.products.length).map(colRow).join('');
   $('otherSummary').textContent = `Other category names (${other.length}, not needed, unticked)`;
 }
 async function runCollections() {
-  const keys = [...document.querySelectorAll('.colSel:checked')].map(c => c.value);
+  const keys = plan.collections.filter(c => c.ticked && c.status !== 'created').map(c => c.key);   // from the data, not the table, so filtered-out rows still count
   const overrides = {};
   for (const c of plan.collections) if (c.status === 'near' && $('use_' + c.key)?.checked) overrides[c.key] = { useExisting: true };
   const dryRun = $('colDry').checked;
