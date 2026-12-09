@@ -718,7 +718,9 @@ router.post('/collections', async (req, res) => {
     let sp = null;
     if (willCreate.length) {
       const pseudo = willCreate.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor: s.brand.vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
-      sp = B.sortPlan([...await storeCollections(client), ...pseudo], s.brand.vendor, brandVendors(), { newOnly: true, own: B.normBrand(s.brand.code) === 'ud' });
+      const storeNow = await storeCollections(client);
+      const isOwn = B.normBrand(s.brand.code) === 'ud';
+      sp = B.sortPlan([...storeNow, ...pseudo], s.brand.vendor, brandVendors(), { newOnly: true, own: isOwn, ownEnd: isOwn ? await detectOwnEnd(client, storeNow, s.brand) : null });
       const real = sp.changes.filter(x => x.id);
       const moved = real.filter(x => !x.placed).length;
       const head = { title: 'Collection order', kind: 'order', smart: false, status: dryRun ? 'dry_run' : 'ok',
@@ -840,7 +842,9 @@ router.post('/collections/match', async (req, res) => {
       const items = m.create.map(({ e }) => ({ ...e, smart: true, rule: { tags: [e.cfsRange] } }));
       const removing = new Set(removals.map(r => r.c.id));
       const pseudo = items.map(c => ({ id: null, key: c.key, title: c.title, record: { vendor, kind: c.kind }, sortOrder: null, brand: null, tags: [], vendors: [] }));
-      const sp = B.sortPlan([...store.filter(x => !removing.has(x.id)), ...pseudo], vendor, brandVendors(), { newOnly: true, own: B.normBrand(s.brand.code) === 'ud' });
+      const keepNow = store.filter(x => !removing.has(x.id));
+      const isOwn = B.normBrand(s.brand.code) === 'ud';
+      const sp = B.sortPlan([...keepNow, ...pseudo], vendor, brandVendors(), { newOnly: true, own: isOwn, ownEnd: isOwn ? await detectOwnEnd(client, keepNow, s.brand) : null });
       const real = sp.changes.filter(x => x.id);
       if (!dryRun && real.length) await applySortChanges(client, run, real);
       const pubs = wantPublish ? await refPublications(client) : null;
@@ -1318,6 +1322,21 @@ router.get('/runs/:id/csv', (req, res) => {
   res.send('﻿' + B.toCsv(r.log, cols));
 });
 // ── Collection order: keep each brand's collections together on the website's /collections page ──
+// Urban Deco's own brand: where do the store's own "Urban Deco …" collections end? Read live from Shopify: walk the numbered
+// collections upwards and look at the vendor of a few products in each; the first collection that only holds another brand's products ends the block.
+async function detectOwnEnd(client, cols, b) {
+  const nums = cols.filter(c => B.sortNum(c) != null && c.record?.vendor !== b.vendor).sort((a, z) => B.sortNum(a) - B.sortNum(z));
+  const items = [];
+  let r = { end: null, stopped: false };
+  for (let i = 0; i < nums.length && i < 300 && !r.stopped; i += 20) {
+    const batch = nums.slice(i, i + 20);
+    const q = `query { ${batch.map((c, k) => `c${k}: collection(id: ${JSON.stringify(c.id)}) { products(first: 3) { nodes { vendor } } }`).join(' ')} }`;
+    const d = await gql(client, q);
+    batch.forEach((c, k) => items.push({ n: B.sortNum(c), vendors: (d[`c${k}`]?.products?.nodes || []).map(p => p.vendor) }));
+    r = B.ownBlockEnd(items, [B.COLLECTION_BRAND, b.vendor]);
+  }
+  return r.stopped ? r.end : null;   // no other brand found → not sure, the normal guess is used
+}
 async function orderPlan(brandId, query = {}) {
   const b = brands.getBrand(brandId);
   if (!b) throw new Error('This brand is not saved yet — press Confirm brand in step 1 first.');
@@ -1326,8 +1345,12 @@ async function orderPlan(brandId, query = {}) {
   const vendors = brandVendors();
   const extraIds = String(query.extra || '').split(',').filter(Boolean);
   const skipIds = String(query.skip || '').split(',').filter(Boolean);
+  const own = B.normBrand(b.code) === 'ud';
+  let ownEnd = query.ownEnd || null, detected = false;
+  if (own && !ownEnd) { ownEnd = await detectOwnEnd(client, cols, b); detected = !!ownEnd; }
   const plan = B.sortPlan(cols, b.vendor, vendors, { closeGaps: query.closeGaps === '1' || query.closeGaps === true, extraIds, skipIds,
-    own: B.normBrand(b.code) === 'ud', ownEnd: query.ownEnd || null });   // Urban Deco's own brand: placed after the store's own Urban Deco collections
+    own, ownEnd });   // Urban Deco's own brand: placed after the store's own Urban Deco collections
+  if (detected && plan.own) plan.notices.unshift(`Read live from Shopify: the collections up to #${ownEnd} hold Urban Deco's own products; the next one holds another brand's.`);
   const noSort = cols.filter(c => B.sortNum(c) == null);
   const made = noSort.filter(c => c.record?.vendor === b.vendor).map(c => ({ id: c.id, title: c.title, kind: B.collectionKind(c), skipped: skipIds.includes(c.id) }))
     .sort((a, z) => (a.kind === 'range' ? 0 : 1) - (z.kind === 'range' ? 0 : 1) || a.title.localeCompare(z.title));

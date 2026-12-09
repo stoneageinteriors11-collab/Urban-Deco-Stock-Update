@@ -379,4 +379,15 @@ t('products of Urban Deco own brand (UD / Humz) get the vendor Urban Deco; other
   assert.strictEqual(B.productVendor({ vendor: 'Humz' }), 'Humz');
 });
 
+t('Urban Deco block end is read from the vendors of the products in each collection', () => {
+  const ud = ['Urban Deco', 'Humz'];
+  const items = [{ n: 1, vendors: ['Urban Deco', 'Urban Deco'] }, { n: 2, vendors: [] }, { n: 3, vendors: ['Humz'] },
+    { n: 62, vendors: ['Urban Deco'] }, { n: 63, vendors: ['House Nordic', 'House Nordic'] }, { n: 64, vendors: ['Urban Deco'] }];
+  assert.deepStrictEqual(B.ownBlockEnd(items, ud), { end: 62, stopped: true });
+  assert.deepStrictEqual(B.ownBlockEnd(items.slice(0, 4), ud), { end: 62, stopped: false });   // no other brand seen: not sure
+  assert.deepStrictEqual(B.ownBlockEnd([{ n: 5, vendors: ['House Nordic'] }], ud), { end: null, stopped: true });
+  // a mixed collection still counts as Urban Deco's own
+  assert.strictEqual(B.ownBlockEnd([{ n: 1, vendors: ['House Nordic', 'Urban Deco'] }, { n: 2, vendors: ['Limelight'] }], ud).end, 1);
+});
+
 console.log(`\nbrandImport: ${n} passed`);

@@ -403,6 +403,23 @@ function matchRanges(planned, store, vendor) {
 /** "Clearance - Moda Smoke Mirrored Dressing Table": clearance listings are never imported */
 const isClearance = title => /^\s*clearance\b/i.test(String(title || ''));
 
+/**
+ * Where Urban Deco's own collections end, read from the products in them.
+ * items = the numbered collections in order: [{ n: sort number, vendors: [vendor of a few of their products] }].
+ * A collection whose products include one of `allowed` (Urban Deco, Humz) is Urban Deco's own; the first one whose products
+ * all belong to another brand ends the block. Empty collections say nothing. Returns { end, stopped }.
+ */
+function ownBlockEnd(items, allowed) {
+  const ok = new Set(allowed.map(normBrand));
+  let end = null;
+  for (const it of items) {
+    const vs = (it.vendors || []).map(normBrand).filter(Boolean);
+    if (!vs.length) continue;
+    if (vs.some(v => ok.has(v))) end = it.n; else return { end, stopped: true };
+  }
+  return { end, stopped: false };
+}
+
 /** The vendor the products get in Shopify. Urban Deco's own brand (code UD, i.e. Humz) is always "Urban Deco". */
 const productVendor = brand => (normBrand(brand?.code) === 'ud' ? COLLECTION_BRAND : brand.vendor);
 
@@ -916,7 +933,7 @@ module.exports = {
   COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, productVendor, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, productVendor, ownBlockEnd, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
   RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,
