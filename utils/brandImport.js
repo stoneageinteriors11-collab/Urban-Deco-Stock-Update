@@ -267,7 +267,7 @@ const normTitle = s => String(s || '').toLowerCase().replace(/&/g, ' and ').repl
 const singular = s => s.replace(/\b(\w+?)(ies)\b/g, '$1y').replace(/\b(\w+?)(es|s)\b/g, (m, a, b) => (b === 'es' && /(ch|sh|x|ss)$/.test(a) ? a : a + (b === 'es' ? 'e' : '')));
 
 /** Ranges: "Nordal Side Table" is really a brand + category group, "Modum Krystal" is a real range */
-const CATEGORY_WORDS = /\b(beds|chests?|tables?|chairs?|units?|cabinets?|sideboards?|stools?|benches|lamps?|mirrors?|rugs|lightings?|lighting|desks?|wardrobes|bookcases?|headboards|trunks|armchairs?|sofas?|accessories|assorted|seating|clocks|mugs|photo frames?|consoles?|furniture|hooks|shelves|racks|vases|candles?|cushions|throws|baskets|planters|ornaments)\b/i;
+const CATEGORY_WORDS = /\b(beds|chests?|tables?|chairs?|units?|cabinets?|sideboards?|stools?|benches|lamps?|mirrors?|rugs|lightings?|lighting|desks?|wardrobes|bookcases?|headboards|trunks|armchairs?|sofas?|accessories|assorted|seating|clocks|mugs|photo frames?|consoles?|furniture|hooks|shelves|racks|vases|candles?|cushions|throws|baskets|planters|ornaments|sets|covers)\b/i;
 function rangeShortName(range, vendor) {
   const r = t(range), prefixes = [vendor, vendor.replace(/\s+y\s+/i, ' Y '), vendor.replace(/\s/g, '')];
   for (const pf of prefixes) if (pf && r.toLowerCase().startsWith(pf.toLowerCase() + ' ')) return r.slice(pf.length + 1).trim();
@@ -334,8 +334,9 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
         // one CFS range = one collection, named like CFS with the brand code: "Urban Deco EL Assorted" (tag = the CFS range)
         const title = own ? `Urban Deco ${short}` : `Urban Deco ${code} ${short}`;
         add(`bc:${normTitle(title)}`, () => {
-          const ex = byTitle.get(normTitle(title));
-          return { key: `bc:${normTitle(title)}`, kind: 'brand-category', group: 'range', title, cfsRange: p.range,
+          // else one that already takes exactly this CFS range ("Urban Deco Lounge Sets", made before "sets" counted as a category word)
+          const ex = byTitle.get(normTitle(title)) || store.find(c => c.smart && c.rules.length === 1 && c.rules[0].column === 'TAG' && lc(c.rules[0].condition) === lc(p.range));
+          return { key: `bc:${normTitle(title)}`, kind: 'brand-category', group: 'range', title: ex ? ex.title : title, cfsRange: p.range,
             status: ex ? 'exists' : 'new', existing: ex ? { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart } : undefined,
             smart: true, rule: { tags: [p.range] }, ticked: !ex };
         }, p.handle);

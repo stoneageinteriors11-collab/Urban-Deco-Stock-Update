@@ -400,4 +400,16 @@ t('own brand (UD): CFS "Humz X" range and tags become "Urban Deco X"; other bran
   assert.deepStrictEqual(range.rule, { tags: ['Urban Deco Emerie Grey Marble'] });
 });
 
+t('"Dining Sets", "Covers" and "Lounge Sets" ranges use the collections already in the store', () => {
+  const tag = condition => [{ column: 'TAG', relation: 'EQUALS', condition }];
+  const store = [
+    { id: '1', title: 'Urban Deco HN Dining Sets', handle: 'a', smart: true, rules: tag('Dining Sets') },
+    { id: '2', title: 'Urban Deco HN Covers', handle: 'b', smart: true, rules: tag('House Nordic Covers') },
+    { id: '3', title: 'Urban Deco Lounge Sets', handle: 'c', smart: true, rules: tag('House Nordic Lounge Sets') },
+  ];
+  const products = ['Dining Sets', 'Covers', 'Lounge Sets'].map((n, i) => ({ handle: 'p' + i, title: n, range: 'House Nordic ' + n, categories: [], tags: [], metafields: {} }));
+  const out = B.planCollections(products, { vendor: 'House Nordic', code: 'HN', store }).filter(c => c.group === 'range');
+  assert.deepStrictEqual(out.map(c => [c.status, c.title]), store.map(c => ['exists', c.title]));
+});
+
 console.log(`\nbrandImport: ${n} passed`);
