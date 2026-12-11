@@ -328,7 +328,7 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
       }, p.handle);
     }
     if (p.range) {
-      const short = rangeShortName(p.range, vendor);
+      const short = own ? rangeShortName(rangeShortName(p.range, vendor), COLLECTION_BRAND) : rangeShortName(p.range, vendor);
       if (isBrandCategoryRange(short)) {
         // brand + category: "Urban Deco NO Side Tables" = tag (the product's main category) + vendor
         // one CFS range = one collection, named like CFS with the brand code: "Urban Deco EL Assorted" (tag = the CFS range)
@@ -376,6 +376,14 @@ function planCollections(products, { vendor, code, store = [], rangeOwners = new
       smart: ex ? !!ex.smart : true, ticked: !ex || !ex.smart });
   }
   return [...out.values()];
+}
+
+/** Urban Deco's own brand (UD, i.e. Humz): CFS range names and tags "Humz X" become "Urban Deco X" in the store. Other brands: unchanged. */
+function ownTags(p, brand) {
+  if (normBrand(brand?.code) !== 'ud' || !t(brand.vendor)) return p;
+  const re = new RegExp(`^${t(brand.vendor).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i');
+  const swap = x => String(x).replace(re, `${COLLECTION_BRAND} `);
+  return { ...p, range: p.range ? swap(p.range) : p.range, tags: p.tags.map(swap) };
 }
 
 /** Compare the collections the import made for a brand with the CFS ranges in the plan: what to keep, fix, create and remove */
@@ -933,7 +941,7 @@ module.exports = {
   COLLECTION_BRAND, SORT_MF, BRAND_MF, sortNum, collectionVendor, collectionKind, sortPlan,
   EXPORT_PAGE, exportLinkFrom, brandFromPage, fileInfo, normBrand, matchBrand, similarVendors, brandCode, KNOWN_CODES,
   REQUIRED_COLUMNS, checkFile, groupProducts, decodeEntities,
-  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, isClearance, productVendor, ownBlockEnd, rangeShortName, isBrandCategoryRange, handleize, normTitle,
+  isSeasonal, isDepartment, categoryGroups, categoryOrder, tagsFor, homesFor, storeTagSet, collectionMatches, isHomeCollection, planCollections, matchRanges, ownTags, isClearance, productVendor, ownBlockEnd, rangeShortName, isBrandCategoryRange, handleize, normTitle,
   convertMetafield, productMetafields, checkBarcode, styleLayout, applyLayout, STYLE_OPTIONS, dropUnknownColour,
   RANGE_IMAGE_BASE, rangeImageUrl, rangeImageIndex,
   parseSku, ownCfsId, ownSkus, orderVariants, fixDefaults, fixedValues, titleColourWords, checkProduct, stockFor,

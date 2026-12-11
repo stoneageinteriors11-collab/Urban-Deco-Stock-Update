@@ -434,7 +434,9 @@ function attachRangeImages(s) {
   const ri = loadRangeImages();
   for (const c of s.plan?.collections || []) {
     if (!['range', 'brand-category'].includes(c.kind) || !c.cfsRange) continue;
-    const hit = ri?.index.get(B.normTitle(B.decodeEntities(c.cfsRange)));
+    // the pictures file uses the CFS name ("Humz X"), also when the store tag says "Urban Deco X"
+    const cfsName = B.normBrand(s.brand.code) === 'ud' ? c.cfsRange.replace(/^Urban Deco /, `${s.brand.vendor} `) : c.cfsRange;
+    const hit = ri?.index.get(B.normTitle(B.decodeEntities(cfsName)));
     c.image = hit ? { src: B.rangeImageUrl(s.brand.id, hit.image), cfsTitle: hit.title } : null;
     c.imageMissing = !!ri && !hit;
   }
@@ -508,6 +510,9 @@ function rowFor(s, p0, ctx) {
   };
 }
 async function buildPlan(s, client, send = () => {}) {
+  // own brand: "Humz X" tags become "Urban Deco X" (from the untouched file rows, so changing the code and planning again is safe)
+  s.fileProducts = s.fileProducts || s.products;
+  s.products = s.fileProducts.map(p => B.ownTags(p, s.brand));
   send({ type: 'status', message: 'Reading the store\'s metafield definitions…' });
   const defs = await productDefs(client);
   send({ type: 'status', message: `Loading the CFS stock feed for ${s.brand.vendor}…` });

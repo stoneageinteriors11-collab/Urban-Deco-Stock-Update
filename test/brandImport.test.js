@@ -390,4 +390,14 @@ t('Urban Deco block end is read from the vendors of the products in each collect
   assert.strictEqual(B.ownBlockEnd([{ n: 1, vendors: ['House Nordic', 'Urban Deco'] }, { n: 2, vendors: ['Limelight'] }], ud).end, 1);
 });
 
+t('own brand (UD): CFS "Humz X" range and tags become "Urban Deco X"; other brands unchanged', () => {
+  const p = { handle: 'a', range: 'Humz Emerie Grey Marble', tags: ['Humz Emerie Grey Marble', 'Marble'] };
+  assert.deepStrictEqual(B.ownTags(p, { vendor: 'Humz', code: 'UD' }), { handle: 'a', range: 'Urban Deco Emerie Grey Marble', tags: ['Urban Deco Emerie Grey Marble', 'Marble'] });
+  assert.strictEqual(B.ownTags(p, { vendor: 'Humz', code: 'HU' }), p);
+  const out = B.planCollections([{ ...B.ownTags(p, { vendor: 'Humz', code: 'UD' }), categories: [], title: 'x' }], { vendor: 'Humz', code: 'UD' });
+  const range = out.find(c => c.group === 'range');
+  assert.strictEqual(range.title, 'Urban Deco Emerie Grey Marble');
+  assert.deepStrictEqual(range.rule, { tags: ['Urban Deco Emerie Grey Marble'] });
+});
+
 console.log(`\nbrandImport: ${n} passed`);
