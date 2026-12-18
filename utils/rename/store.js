@@ -17,8 +17,8 @@ const PRODUCT_FIELDS = `id title handle vendor productType status tags descripti
 const Q_PRODUCTS = `query p($after: String) { products(first: 8, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${PRODUCT_FIELDS} } } }`;
 const Q_PRODUCT = `query one($id: ID!) { product(id: $id) { ${PRODUCT_FIELDS} } }`;
 const Q_COLLECTIONS = `query c($after: String) { collections(first: 50, after: $after) { pageInfo { hasNextPage endCursor }
-  nodes { id title handle descriptionHtml seo { title description } ruleSet { rules { column relation condition } } } } }`;
-const Q_COLLECTION = `query oc($id: ID!) { collection(id: $id) { id title handle descriptionHtml seo { title description } ruleSet { rules { column relation condition } } } }`;
+  nodes { id title handle descriptionHtml seo { title description } ruleSet { appliedDisjunctively rules { column relation condition } } } } }`;
+const Q_COLLECTION = `query oc($id: ID!) { collection(id: $id) { id title handle descriptionHtml seo { title description } ruleSet { appliedDisjunctively rules { column relation condition } } } }`;
 const Q_MENUS = `query { menus(first: 50) { nodes { title items { title items { title items { title } } } } } }`;
 const M_PRODUCT = `mutation u($product: ProductUpdateInput!) { productUpdate(product: $product) { product { id handle } userErrors { field message } } }`;
 const M_COLLECTION = `mutation cu($input: CollectionInput!) { collectionUpdate(input: $input) { collection { id handle } userErrors { field message } } }`;
@@ -26,7 +26,7 @@ const M_FILES = `mutation f($files: [FileUpdateInput!]!) { fileUpdate(files: $fi
 
 const check = (r, what) => { if (r?.userErrors?.length) throw new Error(`${what}: ${r.userErrors.map(e => e.message).join('; ')}`); };
 const shape = p => p && ({ ...p, sku: p.variants?.nodes?.[0]?.sku || '', metafields: p.metafields?.nodes || [], media: (p.media?.nodes || []).filter(m => m.id) });
-const shapeCol = c => c && ({ ...c, rules: c.ruleSet?.rules || [] });
+const shapeCol = c => c && ({ ...c, rules: c.ruleSet?.rules || [], disjunctive: !!c.ruleSet?.appliedDisjunctively });
 
 // JSON metafields have a size limit, so the per-product rows are split over several
 const CHUNK = 60000;
@@ -93,6 +93,63 @@ async function listed(gql, client, cfsIds, onProduct) {
   }
 }
 
+const Q_MEMBERS = `query members($id: ID!, $after: String) { collection(id: $id) { products(first: 250, after: $after) {
+  pageInfo { hasNextPage endCursor } nodes { id title } } } }`;
+
+const passes = (rule, title, condition = rule.condition) => {
+  const t = String(title).toLowerCase(), c = String(condition).toLowerCase();
+  return { EQUALS: t === c, CONTAINS: t.includes(c), STARTS_WITH: t.startsWith(c), ENDS_WITH: t.endsWith(c) }[rule.relation] ?? false;
+};
+const words = rule => `title ${String(rule.relation).toLowerCase().replace(/_/g, ' ')} "${rule.condition}"`;
+
+/**
+ * Automated collections that pick products by a title word which is being renamed.
+ *   replace — every product in it that used the old word is being renamed
+ *   add     — some keep the old name and the collection takes "any condition": keep the old one, add the new one
+ *   by hand — some keep the old name and the collection needs "all conditions"
+ */
+async function ruleChanges(gql, client, c, titleRules, products, book) {
+  const changes = [], manual = [];
+  const members = [];
+  let after = null;
+  do {
+    const d = (await gql(client, Q_MEMBERS, { id: c.id, after })).collection.products;
+    members.push(...d.nodes);
+    after = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null;
+  } while (after);
+  const renamed = new Map(products.map(p => [p.id, p.after.title]));
+  for (const rule of titleRules) {
+    const to = N.swapText(rule.condition, book.rules);
+    const leaving = members.filter(m => renamed.has(m.id) && passes(rule, m.title) && !passes(rule, renamed.get(m.id)));
+    const staying = members.filter(m => !renamed.has(m.id) && passes(rule, m.title));
+    const isRange = book.rules.some(r => r.type === 'range' && N.has(rule.condition, r.from));
+    // a single chair's name only matters here when a product of this collection is being renamed
+    if (!leaving.length && !isRange) continue;
+    if (c.rules.some(r => /METAFIELD/.test(r.column)) || !['EQUALS', 'CONTAINS', 'STARTS_WITH', 'ENDS_WITH'].includes(rule.relation)) {
+      manual.push(`Condition ${words(rule)} uses the old name and can't be changed automatically: change it to "${to}" in Shopify.`);
+      continue;
+    }
+    const change = { relation: rule.relation, from: rule.condition, to };
+    if (!staying.length) changes.push({ ...change, mode: 'replace' });
+    else if (c.disjunctive) changes.push({ ...change, mode: 'add' });
+    else manual.push(`Condition ${words(rule)} was left as it is: ${staying.length} product(s) here keep the old name (${staying.slice(0, 5).map(m => m.title).join('; ')}). Tick "search the whole store" to rename them too, or change the condition in Shopify.`);
+  }
+  return { changes, manual };
+}
+
+/** The collection's conditions with the changes made (only ones that are a swap of a listed name) */
+function newRules(current, changes, book) {
+  const out = current.map(({ column, relation, condition }) => ({ column, relation, condition }));
+  let done = 0;
+  for (const ch of changes) {
+    const i = out.findIndex(r => r.column === 'TITLE' && r.relation === ch.relation && r.condition === ch.from);
+    if (i < 0 || ch.to !== N.swapText(ch.from, book.rules)) continue;
+    if (ch.mode === 'add') out.push({ ...out[i], condition: ch.to }); else out[i] = { ...out[i], condition: ch.to };
+    done++;
+  }
+  return done ? out : null;
+}
+
 /**
  * Read-only preview. With a product file, only those products are read, unless wholeStore is asked for
  * (that also finds the same names on products that are not in the file). Collections and menus are always checked.
@@ -110,22 +167,29 @@ async function scan(gql, client, book, writer, progress = () => {}, { wholeStore
     if (fileOnly && !book.products[cfsId]) return;
     if (book.products?.[cfsId]) found.add(cfsId);
     const plan = await planProduct(p, book, writer);
-    if (plan) products.push({ id: p.id, status: p.status, updatedAt: p.updatedAt, before: { title: p.title, handle: p.handle, seo: p.seo, descriptionHtml: p.descriptionHtml }, ...plan });
+    if (plan) products.push({ id: p.id, cfsId, sku: p.sku, status: p.status, updatedAt: p.updatedAt, before: { title: p.title, handle: p.handle, seo: p.seo, descriptionHtml: p.descriptionHtml }, ...plan });
     if (++seen % (fileOnly ? 8 : 100) === 0) progress(`Read ${seen} products…`);
   };
   if (fileOnly) await listed(gql, client, wanted, look);
   else await all(gql, client, Q_PRODUCTS, 'products', look);
   await all(gql, client, Q_COLLECTIONS, 'collections', async node => {
     const c = shapeCol(node), plan = planCollection(c, book.rules);
-    if (plan) collections.push({ id: c.id, before: { title: c.title, handle: c.handle }, ...plan });
+    if (!plan) return;
+    const rc = plan.titleRules.length ? await ruleChanges(gql, client, c, plan.titleRules, products, book) : { changes: [], manual: [] };
+    const manual = [...plan.manual, ...rc.manual];
+    if (plan.after || rc.changes.length || manual.length) {
+      collections.push({ id: c.id, before: { title: c.title, handle: c.handle, seo: c.seo, descriptionHtml: c.descriptionHtml }, ...plan, ruleChanges: rc.changes, manual });
+    }
   });
   try {
     const d = await gql(client, Q_MENUS);
     const walk = (menu, items) => { for (const i of items || []) { if (N.mentions(i.title, book.rules).length) menus.push({ menu: menu, item: i.title }); walk(menu, i.items); } };
     for (const m of d.menus.nodes) walk(m.title, m.items);
   } catch (e) { menus.push({ menu: '(could not read menus)', item: e.message }); }
+  let shop = '';
+  try { shop = (await gql(client, 'query shopUrl { shop { primaryDomain { url } } }')).shop?.primaryDomain?.url || ''; } catch (_) { /* the log then has paths only */ }
   const missing = wanted.filter(id => !found.has(id)).map(id => ({ id, title: book.products[id].title }));
-  return { products, collections, menus, productsRead: seen, fileOnly, inFile: wanted.length, found: found.size, missing };
+  return { shop, products, collections, menus, productsRead: seen, fileOnly, inFile: wanted.length, found: found.size, missing };
 }
 
 /** New handle must be free; otherwise Shopify would refuse or add a number */
@@ -156,38 +220,48 @@ async function applyProduct(gql, client, { id, edits = {}, updatedAt }, book, wr
     before: { title: p.title, handle: p.handle, descriptionHtml: p.descriptionHtml, seo: p.seo },
     metafields: plan.metafields.map(m => ({ namespace: m.namespace, key: m.key, type: m.type, value: m.before })),
     media: plan.media.map(m => ({ id: m.id, alt: m.before })) });
-  await writeProduct(gql, client, p.id, after, p.handle, plan.metafields, plan.media);
-  return { status: 'updated', message, manual: plan.manual };
+  const warnings = await writeProduct(gql, client, p.id, after, p.handle, plan.metafields, plan.media);
+  return { status: warnings.length ? 'updated with warnings' : 'updated', message: [message, ...warnings].join(' · '), manual: plan.manual };
 }
 
-async function writeProduct(gql, client, id, fields, oldHandle, metafields, media) {
+async function writeProduct(gql, client, id, fields, oldHandle, metafields, media) {   // → warnings
   const product = { id, title: fields.title, descriptionHtml: fields.descriptionHtml, seo: { title: fields.seo?.title || '', description: fields.seo?.description || '' } };
   if (fields.handle !== oldHandle) Object.assign(product, { handle: fields.handle, redirectNewHandle: true });
   check((await gql(client, M_PRODUCT, { product })).productUpdate, 'Product');
-  for (let i = 0; i < metafields.length; i += 25) {
-    const m = metafields.slice(i, i + 25).map(({ namespace, key, type, value }) => ({ ownerId: id, namespace, key, type, value }));
-    check((await gql(client, M_SET, { m })).metafieldsSet, 'Metafields');
+  const warnings = [];
+  for (const mf of metafields) {
+    const { namespace, key, value } = mf;
+    const type = mf.type === 'string' ? (String(value).includes('\n') ? 'multi_line_text_field' : 'single_line_text_field') : mf.type;
+    try { check((await gql(client, M_SET, { m: [{ ownerId: id, namespace, key, type, value }] })).metafieldsSet, 'Metafield'); }
+    catch (e) { warnings.push(`metafield ${namespace}.${key} not updated (${e.message})`); }
   }
   if (media.length) check((await gql(client, M_FILES, { files: media.map(m => ({ id: m.id, alt: m.alt || '' })) })).fileUpdate, 'Photo alt text');
+  return warnings;
 }
 
 async function writeCollection(gql, client, id, fields, oldHandle) {
   const input = { id, title: fields.title, descriptionHtml: fields.descriptionHtml, seo: { title: fields.seo?.title || '', description: fields.seo?.description || '' } };
   if (fields.handle !== oldHandle) Object.assign(input, { handle: fields.handle, redirectNewHandle: true });
+  if (fields.ruleSet) input.ruleSet = fields.ruleSet;
   check((await gql(client, M_COLLECTION, { input })).collectionUpdate, 'Collection');
 }
 
-async function applyCollection(gql, client, { id }, book, { dryRun = true, onBefore = () => {} } = {}) {
+async function applyCollection(gql, client, { id, ruleChanges: wanted = [] }, book, { dryRun = true, onBefore = () => {} } = {}) {
   const c = shapeCol((await gql(client, Q_COLLECTION, { id })).collection);
   if (!c) return { status: 'error', message: 'Collection no longer exists' };
   const plan = planCollection(c, book.rules);
-  if (!plan?.after) return { status: 'skipped', message: `No old name left · ${c.title}` };
-  if (plan.after.handle !== c.handle && await handleTaken(gql, client, 'collection', plan.after.handle, c.id)) return { status: 'error', message: `The URL /${plan.after.handle} is already used · ${c.title}` };
-  const message = `Collection ${c.title} → ${plan.after.title}`;
+  // the conditions were worked out in the preview, before the products were renamed
+  const rules = newRules(c.rules, wanted, book);
+  if (!plan?.after && !rules) return { status: 'skipped', message: `Nothing left to change · ${c.title}` };
+  const after = { ...(plan?.after || c) };
+  if (after.handle !== c.handle && await handleTaken(gql, client, 'collection', after.handle, c.id)) return { status: 'error', message: `The URL /${after.handle} is already used · ${c.title}` };
+  const ruleSet = list => ({ appliedDisjunctively: c.disjunctive, rules: list.map(({ column, relation, condition }) => ({ column, relation, condition })) });
+  if (rules) after.ruleSet = ruleSet(rules); else delete after.ruleSet;
+  const message = [plan?.after ? `Collection ${c.title} → ${after.title}` : `Collection ${c.title}`, ...(rules ? wanted.map(w => `condition "${w.from}" ${w.mode === 'add' ? 'also' : 'now'} "${w.to}"`) : [])].join(' · ');
   if (dryRun) return { status: 'dry_run', message };
-  onBefore({ kind: 'collection', id: c.id, before: { title: c.title, handle: c.handle, descriptionHtml: c.descriptionHtml, seo: c.seo } });
-  await writeCollection(gql, client, c.id, plan.after, c.handle);
-  return { status: 'updated', message, manual: plan.manual };
+  onBefore({ kind: 'collection', id: c.id, before: { title: c.title, handle: c.handle, descriptionHtml: c.descriptionHtml, seo: c.seo, ...(rules && { ruleSet: ruleSet(c.rules) }) } });
+  await writeCollection(gql, client, c.id, after, c.handle);
+  return { status: 'updated', message, manual: plan?.manual || [] };
 }
 
 /** Put one saved entry back (title, URL, description, SEO, metafields, alt text) */

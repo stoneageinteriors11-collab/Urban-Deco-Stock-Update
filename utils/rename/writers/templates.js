@@ -46,7 +46,8 @@ function keywords(f, head) {
   const styles = STYLES.filter(w => says(w) && !new RegExp(`\\b${w}\\b`, 'i').test(`${head} ${f.features.join(" ")}`)).slice(0, 2);
   const other = (SEARCHED_AS.find(([re]) => re.test(f.noun)) || [null, ''])[1];
   const cm = [...new Set(f.sizes.flatMap(s => String(s).match(/\b\d{2,3} ?cm\b/gi) || []).map(s => s.replace(' ', '')))];
-  const sizes = cm.length && !cm.some(s => head.includes(s)) ? list(cm.slice(0, 4)).replace(' and ', ' & ') : '';
+  // a title that already states a size (a dining set is one size) is not given the whole size list
+  const sizes = cm.length && !/\d ?cm\b/i.test(`${head} ${f.features.join(' ')}`) ? list(cm.slice(0, 4)).replace(' and ', ' & ') : '';
   return { styles, other, phrase: other ? [...styles, other].join(' ') : styles.length ? `${styles.join(' ')} Design` : '', sizes };
 }
 

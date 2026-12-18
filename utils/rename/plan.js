@@ -7,7 +7,9 @@ const N = require('./nameBook');
 const { colourWords } = require('../colourMatch');
 const { clip } = require('./writers/templates');
 
-const TEXT_TYPES = new Set(['single_line_text_field', 'multi_line_text_field', 'list.single_line_text_field', 'rich_text_field']);
+const TEXT_TYPES = new Set(['single_line_text_field', 'multi_line_text_field', 'list.single_line_text_field', 'rich_text_field', 'string']);   // 'string' = Shopify's old text type
+// the SEO title / description themselves: written through the product's SEO fields
+const SEO_MF = new Set(['global.title_tag', 'global.description_tag']);
 const MATERIALS = /\b(marble|oak|pine|wood|wooden|walnut|acacia|mango|glass|metal|steel|leather|fabric|velvet|linen|boucle|ceramic|stone|concrete|rattan)\b/i;
 
 /** Title "4 x Diego Dining Chair - Swivel | Grey Leather | …" → pack, noun, lead (material/colour), other features */
@@ -37,13 +39,13 @@ function factsFrom(product, rules) {
 function metafieldChanges(metafields, rules) {
   const changes = [], manual = [];
   for (const m of metafields || []) {
-    if (m.namespace === 'ud_brand_import' || !N.mentions(m.value, rules).length) continue;
+    if (m.namespace === 'ud_brand_import' || SEO_MF.has(`${m.namespace}.${m.key}`) || !N.mentions(m.value, rules).length) continue;
     // rich text is JSON: swap only the "value" strings so links are not touched
     if (m.type === 'rich_text_field') {
       const value = JSON.stringify(JSON.parse(m.value), (k, v) => (k === 'value' && typeof v === 'string' ? N.swapText(v, rules) : v));
       if (value !== JSON.stringify(JSON.parse(m.value))) changes.push({ ...m, before: m.value, value });
     } else if (TEXT_TYPES.has(m.type)) changes.push({ ...m, before: m.value, value: N.swapText(m.value, rules) });
-    else manual.push(`Metafield ${m.namespace}.${m.key} (${m.type}) mentions the old name`);
+    else manual.push(`Not renamed automatically: metafield ${m.namespace}.${m.key} (type ${m.type}) contains "${m.value}". Edit it on the product in Shopify.`);
   }
   return { changes, manual };
 }
@@ -81,7 +83,7 @@ async function planProduct(product, book, writer) {
   };
   const media = (product.media || []).filter(m => N.mentions(m.alt, rules).length).map(m => ({ id: m.id, before: m.alt, alt: N.swapText(m.alt, rules) }));
   const manual = [...mf.manual];
-  for (const o of product.options || []) if (o.values.some(v => N.mentions(v, rules).length)) manual.push(`Option "${o.name}" has a value with the old name`);
+  for (const o of product.options || []) if (o.values.some(v => N.mentions(v, rules).length)) manual.push(`Not renamed automatically: option "${o.name}" has a value with the old name (${o.values.filter(v => N.mentions(v, rules).length).join(', ')}). Rename it in Shopify.`);
   return {
     rules: rules.map(r => ({ from: r.from, to: r.to })), writer: sheet ? 'sheet' : writer.id, after, sheetTitle: row?.title || null, metafields: mf.changes, media, manual,
     problems: problemsIn(after, rules),
@@ -101,11 +103,12 @@ function planCollection(c, book) {
   const rules = book.filter(r => r.type === 'range' && N.has(c.title, r.from)).sort((a, b) => b.from.length - a.from.length);
   const titleRules = (c.rules || []).filter(r => r.column === 'TITLE' && N.mentions(r.condition, book).length);
   if (!rules.length && !titleRules.length) return null;
-  const manual = titleRules.map(r => `Collection rule "title ${String(r.relation || '').toLowerCase().replace(/_/g, ' ')} ${r.condition}" uses the old name: change it in Shopify, or products drop out after renaming`);
-  if (!rules.length) return { after: null, manual, rules: [] };
+  // whether any product really leaves is checked against the store (see scan)
+  const manual = [];
+  if (!rules.length) return { after: null, manual, rules: [], titleRules };
   const title = N.swapText(c.title, rules);
   return {
-    rules: rules.map(r => ({ from: r.from, to: r.to })), manual,
+    rules: rules.map(r => ({ from: r.from, to: r.to })), manual, titleRules,
     after: {
       title, handle: N.swapHandle(c.handle, rules), descriptionHtml: N.swapHtml(c.descriptionHtml, rules),
       seo: {

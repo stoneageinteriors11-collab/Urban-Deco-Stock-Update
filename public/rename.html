@@ -45,6 +45,7 @@
   .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
   .tile { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
   .tile b { display: block; font-size: 22px; color: var(--text); }
+  .hidden { display: none; }
   .old { color: var(--text-muted); } .text { max-height: 110px; overflow: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
@@ -103,6 +104,7 @@
       <label class="chk"><input type="checkbox" id="dry" checked> Dry run (only checks, nothing changes)</label>
       <button class="btn" id="btnApply" disabled>Apply ticked</button>
     </div>
+    <p><button class="btn secondary hidden" id="btnCsv">⬇ Download log (CSV)</button></p>
     <div class="log" id="log"></div>
   </div>
 
@@ -177,12 +179,14 @@ $('btnScan').onclick = async () => {
 const notes = x => [...(x.problems || []).map(p => `<div class="bad">${esc(p)}</div>`), ...(x.manual || []).map(m => `<div class="warn">${esc(m)}</div>`)].join('');
 const line = (name, now, after) => `<tr><td>${name}</td><td class="old">${now}</td><td>${after}</td></tr>`;
 const item = (attr, heading, lines, x) => `<div class="item"><label>${attr ? `<input type="checkbox" ${attr}>` : ''}${heading}</label>
-  <table><tr><th></th><th>Now</th><th>After</th></tr>${lines.join('')}</table><div class="notes">${notes(x)}</div></div>`;
+  ${lines.length ? `<table><tr><th></th><th>Now</th><th>After</th></tr>${lines.join('')}</table>` : ''}<div class="notes">${notes(x)}</div></div>`;
 
 function render() {
-  const cols = data.collections.map((c, i) => item(c.after ? `data-col="${i}" checked` : '', `Collection: ${esc(c.before.title)}`, c.after ? [
-    line('Name', esc(c.before.title), esc(c.after.title)), line('URL', `/${esc(c.before.handle)}`, `/${esc(c.after.handle)}`),
-    line('SEO title', '', esc(c.after.seo.title))] : [], c));
+  const changes = c => !!(c.after || c.ruleChanges?.length);
+  const cols = data.collections.map((c, i) => item(changes(c) ? `data-col="${i}" checked` : '', `Collection: ${esc(c.before.title)}`, [
+    ...(c.after ? [line('Name', esc(c.before.title), esc(c.after.title)), line('URL', `/${esc(c.before.handle)}`, `/${esc(c.after.handle)}`), line('SEO title', esc(c.before.seo?.title || '(none set)'), esc(c.after.seo.title))] : []),
+    ...(c.ruleChanges || []).map(r => line('Condition', `Title ${esc(r.relation.toLowerCase().replace(/_/g, ' '))} "${esc(r.from)}"`, r.mode === 'add' ? `Keeps "${esc(r.from)}" and adds "${esc(r.to)}"` : `"${esc(r.to)}"`)),
+  ], c));
   const prods = data.products.map((p, i) => item(`data-prod="${i}" ${p.problems.length ? '' : 'checked'}`, esc(p.before.title), [
     line('Title', esc(p.before.title), `<input type="text" data-f="title" data-i="${i}" value="${esc(p.after.title)}">${p.sheetTitle && p.sheetTitle !== p.after.title ? `<div class="muted">Title in your file: ${esc(p.sheetTitle)}</div>` : ''}`),
     line('URL', `/${esc(p.before.handle)}`, `/${esc(p.after.handle)}`),
@@ -194,7 +198,7 @@ function render() {
   ], p));
   const tile = (n, text) => `<div class="tile"><b>${n}</b>${text}</div>`;
   $('summary').innerHTML = `<div class="summary">${data.inFile ? tile(`${data.found} of ${data.inFile}`, 'products in your file found in the store') : ''}
-    ${tile(data.products.length, 'products will be renamed')}${tile(data.collections.filter(c => c.after).length, 'collections will be renamed')}
+    ${tile(data.products.length, 'products will be renamed')}${tile(data.collections.filter(changes).length, 'collections will change')}
     ${tile(data.products.length + data.collections.filter(c => c.after).length, 'old URLs will redirect to new ones')}</div>`;
   $('notes').innerHTML = [
     data.missing.length ? `<div class="box warn"><b>Not found in the store (${data.missing.length}):</b> ${data.missing.map(m => `${esc(m.title)} (UD-${esc(m.id)})`).join('; ')}</div>` : '',
@@ -206,6 +210,32 @@ function render() {
   $('btnApply').disabled = !items;
 }
 
+// One row per product / collection: what it is now, what it becomes, and what the run said
+let lastLog = '';
+const CSV_HEAD = ['Type', 'Result', 'Shopify ID', 'CFS ID', 'SKU', 'Admin link', 'Old URL', 'New URL', 'Old title', 'New title', 'Old SEO title', 'New SEO title',
+  'Old SEO description', 'New SEO description', 'Old description', 'New description', 'Metafields before', 'Metafields after', 'Photo alt before', 'Photo alt after', 'Collection conditions before', 'Collection conditions after', 'To do by hand'];
+const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+function logCsv(run) {
+  const rows = run.map(({ kind, x, edits, result }) => {
+    const num = x.id.split('/').pop(), after = x.after || {};
+    const url = handle => (handle ? `${data.shop}/${kind}s/${handle}` : '');
+    return [kind, result, num, x.cfsId, x.sku, data.shop ? `${data.shop}/admin/${kind}s/${num}` : '', url(x.before.handle), url(after.handle),
+      x.before.title, edits.title || after.title, x.before.seo?.title, edits.seoTitle || after.seo?.title, x.before.seo?.description, edits.seoDescription || after.seo?.description,
+      plain(x.before.descriptionHtml), plain(after.descriptionHtml),
+      (x.metafields || []).map(m => `${m.namespace}.${m.key}: ${m.before}`).join('\n'), (x.metafields || []).map(m => `${m.namespace}.${m.key}: ${m.value}`).join('\n'),
+      (x.media || []).map(m => m.before).join('\n'), (x.media || []).map(m => m.alt).join('\n'),
+      (x.ruleChanges || []).map(r => r.from).join('\n'), (x.ruleChanges || []).map(r => (r.mode === 'add' ? `${r.from} + ${r.to}` : r.to)).join('\n'), [...(x.manual || []), ...(x.problems || [])].join('\n')];
+  });
+  return '﻿' + [CSV_HEAD, ...rows].map(r => r.map(cell).join(',')).join('\r\n');
+}
+function save(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+}
+let csvName = '';
+$('btnCsv').onclick = () => save(csvName, lastLog, 'text/csv;charset=utf-8');
+
 $('btnApply').onclick = async () => {
   const dryRun = $('dry').checked;
   const products = [...document.querySelectorAll('[data-prod]:checked')].map(c => {
@@ -214,22 +244,24 @@ $('btnApply').onclick = async () => {
     document.querySelectorAll(`[data-i="${i}"]`).forEach(f => { edits[f.dataset.f] = f.value; });
     return { id: p.id, updatedAt: p.updatedAt, edits };
   });
-  const collections = [...document.querySelectorAll('[data-col]:checked')].map(c => ({ id: data.collections[c.dataset.col].id }));
+  const run = [...products.map(it => ({ kind: 'product', x: data.products.find(p => p.id === it.id), edits: it.edits, result: 'not run' }))];
+  const collections = [...document.querySelectorAll('[data-col]:checked')].map(c => { const x = data.collections[c.dataset.col]; return { id: x.id, ruleChanges: x.ruleChanges }; });
+  run.push(...collections.map(it => ({ kind: 'collection', x: data.collections.find(c => c.id === it.id), edits: {}, result: 'not run' })));
   if (!dryRun && !confirm(`Rename ${products.length} product(s) and ${collections.length} collection(s) in the live store?`)) return;
   $('btnApply').disabled = true; $('log').textContent = '';
   const entries = [];
   try {
     await stream('/api/rename/apply', { products, collections, dryRun }, e => {
       if (e.type === 'undo-entry') entries.push(e.entry);
-      if (e.type === 'progress') log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`);
+      if (e.type === 'progress') { log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`); run[e.done - 1].result = `${e.row.status}: ${e.row.message}`; }
     });
     log(dryRun ? 'Dry run finished. Nothing was changed.' : 'Finished.');
   } catch (e) { log(e.message); }
-  if (entries.length) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ entries })], { type: 'application/json' }));
-    a.download = `rename-undo-${Date.now()}.json`; a.click();
-  }
+  if (entries.length) save(`rename-undo-${Date.now()}.json`, JSON.stringify({ entries }), 'application/json');
+  lastLog = logCsv(run);
+  csvName = `rename-${dryRun ? 'dry-run' : 'live'}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
+  $('btnCsv').classList.remove('hidden');
+  save(csvName, lastLog, 'text/csv;charset=utf-8');
   $('btnApply').disabled = false;
 };
 

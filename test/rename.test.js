@@ -51,7 +51,7 @@ const milan = () => ({
   // collections: renamed by range; a title rule with the old name is reported
   const col = planCollection({ title: 'Urban Deco Milan', handle: 'urban-deco-milan', descriptionHtml: '', seo: {}, rules: [{ column: 'TITLE', relation: 'CONTAINS', condition: 'Milan' }] }, rules);
   assert.strictEqual(col.after.title, 'Urban Deco Monaco');
-  assert.strictEqual(col.manual.length, 1);
+  assert.strictEqual(col.titleRules.length, 1);
 
   // Brand Import: new product and new collection get the new name; SKUs are untouched
   const input = await renameInput({ title: 'Diego Chair - Blue Fabric', handle: 'diego-chair-blue', tags: [], descriptionHtml: '<p>Diego</p>', metafields: [],
@@ -84,7 +84,7 @@ const milan = () => ({
   calls.length = 0;
   await store.undoEntry(gql, {}, saved[0][0]);
   assert.strictEqual(calls[0].product.handle, 'milan-dining-table-white-marble');
-  assert.strictEqual(calls[1].m[0].value, 'Milan range');
+  assert.strictEqual(calls[1].m[0].value, 'Milan range');   // metafields go back one at a time
   // the team's sheet: rules read from old vs new titles, "Humz" is Urban Deco, products found by CFS id
   const row = (id, from, to) => ({ 'Product Id': id, Brand: 'Humz', Range: 'Humz Milan White Marble', 'Product Name': from, 'Shopify Name': to, 'Shopify Name vShortDesc': `The ${to}.` });
   const sheet = P.parseProductSheet([row(1, 'Milan White Marble Dining Table', 'Rio White Marble Dining Table'),
@@ -122,6 +122,37 @@ const milan = () => ({
   assert.deepStrictEqual(seen.products.map(p => p.id), ['a']);
   assert.deepStrictEqual([seen.found, seen.inFile, seen.missing.map(m => m.id)], [1, 2, ['2']]);
   assert(!asked.includes('query p'), 'whole store not read');
+
+  // old "string" metafields are renamed, the SEO ones are left to the SEO fields
+  const mf = await planProduct({ ...table, metafields: [{ namespace: 'mm-google-shopping', key: 'custom_label_2', type: 'string', value: 'Milan' }, { namespace: 'global', key: 'title_tag', type: 'string', value: 'Milan table' }] }, { ...sheet, useSheetText: false }, writer);
+  assert.deepStrictEqual([mf.metafields.map(m => `${m.key}=${m.value}`), mf.manual], [['custom_label_2=Rio'], []]);
+  // automated collection "title contains Milan": the condition follows the rename
+  const sent = [];
+  let members = [{ id: 'a', title: 'Milan Dining Table' }], any = false;
+  const picks = () => ({ id: 'c1', title: 'Marble picks', handle: 'marble-picks', descriptionHtml: '', seo: {}, ruleSet: { appliedDisjunctively: any, rules: [{ column: 'TITLE', relation: 'CONTAINS', condition: 'Milan' }] } });
+  const ruleGql = async (c, q, v) => {
+    if (q.startsWith('query bySku')) return { productVariants: { pageInfo: {}, nodes: [{ product: { id: 'a' } }] } };
+    if (q.startsWith('query byIds')) return { nodes: [node('a', 'UD-1')] };
+    if (q.startsWith('query members')) return { collection: { products: { pageInfo: {}, nodes: members } } };
+    if (q.startsWith('query c')) return { collections: { pageInfo: {}, nodes: [picks()] } };
+    if (q.startsWith('query oc')) return { collection: picks() };
+    if (q.startsWith('mutation cu')) { sent.push(v.input); return { collectionUpdate: { userErrors: [] } }; }
+    return { menus: { nodes: [] } };
+  };
+  const one = { ...sheet, products: { 1: sheet.products[1] } };
+  const preview = async () => (await store.scan(ruleGql, {}, one, writer)).collections[0];
+  const found = await preview();
+  assert.deepStrictEqual(found.ruleChanges, [{ relation: 'CONTAINS', from: 'Milan', to: 'Rio', mode: 'replace' }]);
+  const before = [];
+  await store.applyCollection(ruleGql, {}, { id: 'c1', ruleChanges: found.ruleChanges }, one, { dryRun: false, onBefore: e => before.push(e) });
+  assert.strictEqual(sent[0].ruleSet.rules[0].condition, 'Rio');
+  assert(!('handle' in sent[0]) && sent[0].title === 'Marble picks');
+  await store.undoEntry(ruleGql, {}, before[0]);
+  assert.strictEqual(sent[1].ruleSet.rules[0].condition, 'Milan');
+  members = [...members, { id: 'z', title: 'Milan Lamp' }];   // one that keeps the old name
+  assert(/left as it is/.test((await preview()).manual[0]));
+  any = true;
+  assert.strictEqual((await preview()).ruleChanges[0].mode, 'add');
 
   // upload message: first time everything is new, the same file again is "already loaded"
   const empty = { rules: [], products: {} };
