@@ -51,14 +51,38 @@ function keywords(f, head) {
   return { styles, other, phrase: other ? [...styles, other].join(' ') : styles.length ? `${styles.join(' ')} Design` : '', sizes };
 }
 
+const TITLE_MAX = 80;
+
+/** Short product title: what it is, then only the details that tell it apart. No style words or search phrases. */
+function shortTitle(f, head, sizes) {
+  let main = head, details = f.features.filter(x => !/^(sizes?|colou?rs?) available$/i.test(x));
+  if (/dining set/i.test(f.noun)) {
+    // "6 Seater" joins the name; the chairs and their finish become one phrase; the set's size and legs are left out
+    const all = [head, ...details].join(' | ');
+    const seats = (all.match(/\b\d+ Seater\b/i) || [''])[0];
+    const chair = (all.match(/(?:with |\| )([^|]*?)\s*(?:Dining )?Chairs\b/i) || [])[1];
+    if (chair) {
+      main = head.replace(/\s+with .*$/i, '').replace(/\s*\b\d+ Seater\b|\s*\b\d+ ?cm\b/gi, '').replace(/Dining Set/i, `${seats} Dining Set`.trim());
+      const at = details.findIndex(x => /chairs/i.test(x));
+      const finish = at >= 0 ? details.slice(at + 1).find(x => !/legs?|pads?|back/i.test(x)) || '' : '';
+      // "with Cadiz White Leather Dining Chairs" already names the finish
+      details = [[chair, finish.replace(/ Fabric$/i, ''), 'Chairs'].filter(Boolean).join(' ')];   // "Blue Velvet" says it; "Fabric" only adds length
+    }
+  } else if (main.length > 60) {
+    main = main.replace(/\s+with .*$/i, '').replace(/\b(Medium|Large|Small) (?=(\w+ )?(Sideboard|Cabinet|Unit))/i, '').replace(/ Top(?= \d)/i, '');
+  }
+  const out = [sizes, ...details].filter(Boolean);
+  while (out.length && `${main} - ${out.join(' | ')}`.length > TITLE_MAX) out.pop();
+  return out.length ? `${main} - ${out.join(' | ')}` : main;
+}
+
 async function write(f) {
   const kind = (KINDS.find(([re]) => re.test(f.noun)) || [null, 'a smart addition to the home'])[1];
   // the material / colour segment goes into the heading, the other features stay after the dash
   const lead = f.lead && !f.noun.toLowerCase().includes(f.lead.toLowerCase()) ? `${f.lead} ` : '';
   const head = `${f.pack}${f.name} ${lead}${f.noun}`.replace(/\s+/g, ' ').trim();
   const k = keywords(f, head);
-  const tail = [k.phrase, k.sizes, ...f.features].filter(Boolean);
-  const title = clip([head, tail.join(' | ')].filter(Boolean).join(' - '), 255);
+  const title = clip(shortTitle(f, head, k.sizes), 255);
   // the fullest version that fits in Google's title width
   const seoTitle = [k.other && `${head} - ${k.other} | ${SHOP}`, `${head} | ${SHOP}`, head, `${head.split(" with ")[0]} | ${SHOP}`, head.split(" with ")[0]].find(t => t && t.length <= 70) || clip(head, 70);
 

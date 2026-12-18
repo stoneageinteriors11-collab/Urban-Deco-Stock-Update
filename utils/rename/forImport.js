@@ -24,12 +24,16 @@ async function renameInput(input, { vendor }, book, writer) {
   };
 }
 
-/** Planned collections that are not in the store yet get the new range name */
-function renameCollections(collections, vendor, book) {
+/** Planned collections that are not in the store yet get the new range name; one already renamed is used, not made again */
+function renameCollections(collections, vendor, book, store = []) {
   for (const c of collections) {
     if (c.status === 'exists') continue;
     const rules = book.rules.filter(r => r.type === 'range' && (!r.vendor || N.norm(N.storeVendor(r.vendor)) === N.norm(vendor)) && N.has(c.title, r.from));
-    if (rules.length) c.title = N.swapText(c.title, rules);
+    if (!rules.length) continue;
+    c.title = N.swapText(c.title, rules);
+    const ex = store.find(x => N.norm(x.title) === N.norm(c.title));
+    // as planCollections does for any existing collection: products are added by hand only to a manual one
+    if (ex) Object.assign(c, { status: 'exists', existing: { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart }, smart: !!ex.smart, near: undefined, ticked: !ex.smart });
   }
   return collections;
 }

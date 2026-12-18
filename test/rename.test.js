@@ -34,7 +34,7 @@ const milan = () => ({
 
   // product plan: every text field renamed, links and picture addresses untouched
   const plan = await planProduct(milan(), book, writer);
-  assert.strictEqual(plan.after.title, 'Monaco White Marble Dining Table - Kitchen Table | 160cm | Sizes Available');
+  assert.strictEqual(plan.after.title, 'Monaco White Marble Dining Table - 160cm');
   assert.strictEqual(plan.after.handle, 'monaco-dining-table-white-marble');
   assert.deepStrictEqual(plan.problems, []);
   assert(plan.after.descriptionHtml.includes('href="/collections/urban-deco-milan"'));
@@ -45,7 +45,7 @@ const milan = () => ({
 
   // a future colour of a model is caught by its name; pack size stays in front
   const chair = await planProduct({ title: '4 x Diego Dining Chair - Swivel | Green Velvet | Black Legs', handle: '4-x-diego-dining-chair', vendor: 'Urban Deco', tags: [], descriptionHtml: '' }, book, writer);
-  assert.strictEqual(chair.after.title, '4 x Rio Green Velvet Dining Chair - Kitchen Chair | Swivel | Black Legs');
+  assert.strictEqual(chair.after.title, '4 x Rio Green Velvet Dining Chair - Swivel | Black Legs');
   assert.strictEqual(await planProduct({ title: 'Boden Chair', handle: 'boden', tags: [], descriptionHtml: '' }, book, writer), null);
 
   // collections: renamed by range; a title rule with the old name is reported
@@ -92,17 +92,17 @@ const milan = () => ({
   assert.deepStrictEqual(sheet.problems, []);
   assert.deepStrictEqual(sheet.rules.map(r => `${r.type}:${r.from}>${r.to}:${r.vendor}:${r.productType}`), ['range:Milan>Rio:Urban Deco:', 'model:Cadiz>Combe:Urban Deco:chair']);
   const table = { title: 'Milan Dining Table - White Marble', handle: 'milan-dining-table', vendor: 'Urban Deco', sku: 'UD-1', tags: [], descriptionHtml: '<p>Milan</p>' };
-  assert.strictEqual((await planProduct(table, { ...sheet, useSheetText: false }, writer)).after.title, 'Rio White Marble Dining Table - Kitchen Table');
+  assert.strictEqual((await planProduct(table, { ...sheet, useSheetText: false }, writer)).after.title, 'Rio White Marble Dining Table');
   const own = await planProduct(table, { ...sheet, useSheetText: true }, writer);
   assert.strictEqual(own.after.descriptionHtml, '<p>The Rio White Marble Dining Table.</p>');
   assert.strictEqual(own.writer, 'sheet');
   const set = await planProduct({ ...table, sku: 'UD-9', title: 'Milan White Marble Dining Set with Cadiz White Chairs' }, { ...sheet, useSheetText: false }, writer);
-  assert.strictEqual(set.after.title, 'Rio White Marble Dining Set with Combe White Chairs - Kitchen Table and Chairs');
+  assert.strictEqual(set.after.title, 'Rio White Marble Dining Set - Combe White Chairs');
   assert.strictEqual(await planProduct({ ...table, sku: 'UD-9', title: 'Cadiz Lamp', descriptionHtml: '' }, sheet, writer), null);
 
   // keywords come from the product's own text and size options
   const rich = await planProduct({ ...table, descriptionHtml: '<p>A modern, rectangular table. It is not extending.</p>', options: [{ name: 'Size', values: ['160cm Table', '180cm Table'] }] }, { ...sheet, useSheetText: false }, writer);
-  assert.strictEqual(rich.after.title, 'Rio White Marble Dining Table - Modern Rectangular Kitchen Table | 160cm & 180cm');
+  assert.strictEqual(rich.after.title, 'Rio White Marble Dining Table - 160cm & 180cm');
   assert.strictEqual(rich.after.seo.title, 'Rio White Marble Dining Table - Kitchen Table | Urban Deco');
   // a listed product whose change is not a name swap still gets the team's name
   const added = { rules: [], products: { 1: { title: 'Milan Marble Dining Table', description: '' } }, useSheetText: false };
@@ -177,6 +177,15 @@ const milan = () => ({
   assert.deepStrictEqual(P.compare(empty, sheet), { total: 2, added: 2, changed: 0, same: 0, unit: 'product' });
   assert.strictEqual(P.compare(sheet, sheet).same, 2);
   assert.strictEqual(P.compare({ rules, products: {} }, { rules: [{ ...rules[0], to: 'Nice' }], products: {} }).changed, 1);
+
+  // a dining set stays short
+  const long = await planProduct({ ...table, sku: 'UD-9', title: 'Milan Dining Set - 6 Seater - 160cm - White Marble - Cadiz Dining Chairs - White Leather' }, { ...sheet, useSheetText: false }, writer);
+  assert.strictEqual(long.after.title, 'Rio White Marble 6 Seater Dining Set - Combe White Leather Chairs');
+  const velvet = await planProduct({ ...table, sku: 'UD-9', title: 'Milan Dining Set - 6 Seater - 160cm - White Marble - Knocker Back Dining Chairs - Champagne Velvet Fabric - Black Wooden Legs' }, { ...sheet, useSheetText: false }, writer);
+  assert.strictEqual(velvet.after.title, 'Rio White Marble 6 Seater Dining Set - Knocker Back Champagne Velvet Chairs');
+  // a manual collection that was already renamed is used again, not created a second time
+  const reused = renameCollections([{ title: 'Urban Deco Milan', status: 'new', ticked: true }], 'Urban Deco', book, [{ id: 'g', title: 'Urban Deco Monaco', handle: 'm', smart: false }]);
+  assert.deepStrictEqual([reused[0].status, reused[0].existing.id, reused[0].ticked], ['exists', 'g', true]);
 
   // the saved list is split into parts and read back whole
   const meta = {};

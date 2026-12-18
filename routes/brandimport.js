@@ -538,7 +538,7 @@ async function buildPlan(s, client, send = () => {}) {
   }
   const collections = rangeOwners.size ? B.planCollections(planProducts, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
   s.nameBook = await nameStore.loadBook(gql, client);   // SEO renaming: new collections get the new range name
-  renameCollections(collections, B.productVendor(s.brand), s.nameBook);
+  renameCollections(collections, B.productVendor(s.brand), s.nameBook, store);
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
   attachRangeImages({ ...s, plan: { collections } });
   const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
