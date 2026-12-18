@@ -108,6 +108,21 @@ const milan = () => ({
   const added = { rules: [], products: { 1: { title: 'Milan Marble Dining Table', description: '' } }, useSheetText: false };
   assert.strictEqual((await planProduct({ ...table, title: 'Milan Dining Table' }, added, writer)).after.title, 'Milan Marble Dining Table');
 
+  // preview reads only the file's products (by SKU); another product carrying a listed SKU is left out
+  const asked = [];
+  const node = (id, sku) => ({ id, title: 'Milan Dining Table', handle: `milan-${id}`, vendor: 'Urban Deco', tags: [], descriptionHtml: '', options: [], variants: { nodes: [{ sku }] }, metafields: { nodes: [] }, media: { nodes: [] } });
+  const scanGql = async (c, q) => {
+    asked.push(q.split('(')[0]);
+    if (q.startsWith('query bySku')) return { productVariants: { pageInfo: {}, nodes: [{ product: { id: 'a' } }, { product: { id: 'b' } }] } };
+    if (q.startsWith('query byIds')) return { nodes: [node('a', 'UD-1'), node('b', 'UD-77')] };
+    if (q.startsWith('query c')) return { collections: { pageInfo: {}, nodes: [] } };
+    return { menus: { nodes: [] } };
+  };
+  const seen = await store.scan(scanGql, {}, { ...sheet, products: { 1: sheet.products[1], 2: sheet.products[2] } }, writer);
+  assert.deepStrictEqual(seen.products.map(p => p.id), ['a']);
+  assert.deepStrictEqual([seen.found, seen.inFile, seen.missing.map(m => m.id)], [1, 2, ['2']]);
+  assert(!asked.includes('query p'), 'whole store not read');
+
   // the saved list is split into parts and read back whole
   const meta = {};
   const shopGql = async (c, q, v) => {

@@ -31,20 +31,28 @@
   label.chk { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; font-size: 13px; }
   .options { display: grid; gap: 6px; margin-top: 12px; justify-items: start; }
   .box { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 14px; }
-  .box:empty, #notes:empty, #log:empty { display: none; }
+  .box:empty, #notes:empty, .log:empty { display: none; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
   .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 2px 10px; font-size: 12px; }
   .muted { color: var(--text-muted); } .warn { color: var(--warning); } .bad { color: var(--danger); }
-  .wrap { max-height: 640px; overflow: auto; margin-top: 12px; }
+  .wrap { max-height: 720px; overflow: auto; margin-top: 12px; }
+  .wrap:empty { display: none; }
+  .item { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  .item > label { display: flex; gap: 8px; align-items: center; padding: 9px 12px; background: var(--surface2); border-radius: 8px 8px 0 0; font-weight: 600; cursor: pointer; }
+  .item .notes { padding: 0 12px; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
+  .tile { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
+  .tile b { display: block; font-size: 22px; color: var(--text); }
+  .old { color: var(--text-muted); } .text { max-height: 110px; overflow: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
   td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  td:nth-child(2) { width: 34%; }
+  td:first-child { width: 130px; color: var(--text-muted); } td:nth-child(2) { width: 38%; }
   input[type=text], textarea { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; margin-bottom: 4px; }
   input[type=text]:focus, textarea:focus { outline: 1px solid var(--accent); }
   .divider { border-top: 1px solid var(--border); margin: 18px 0 14px; }
   #notes { margin-top: 10px; font-size: 13px; }
-  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; max-height: 320px; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+  .log { white-space: pre-wrap; font: 12px ui-monospace, monospace; max-height: 320px; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
 </style>
 </head>
 <body>
@@ -74,26 +82,35 @@
 
   <div class="card">
     <div class="card-title"><span class="step">2</span> Preview</div>
-    <p class="help">Reads the store and changes nothing. Run it again any time to find old names that have come back.</p>
-    <div class="row"><button class="btn" id="btnScan">Find old names</button> <span id="status" class="muted"></span></div>
+    <p class="help">Looks up the products from your file in the store and shows each one as it is now and as it would be. <b>Nothing is saved in this step.</b></p>
+    <div class="row">
+      <button class="btn" id="btnScan">Show what will change</button>
+      <label class="chk"><input type="checkbox" id="whole"> Also search the whole store for these names (slower: finds products that are not in the file)</label>
+    </div>
+    <div class="status muted" id="status"></div>
+    <div id="summary"></div>
     <div id="notes"></div>
-    <div class="wrap"><table id="table"></table></div>
+    <div class="wrap" id="table"></div>
   </div>
 
   <div class="card">
     <div class="card-title"><span class="step">3</span> Apply</div>
-    <p class="help">URLs change and the old ones redirect. Theme text, menus and words inside pictures are not changed: fix those by hand.</p>
+    <p class="help">Saves the ticked items from the preview. Old URLs redirect to the new ones. Price, stock, SKU and pictures stay the same. Theme text, menus and words inside pictures are not changed: fix those by hand.</p>
     <div class="row">
-      <label class="chk"><input type="checkbox" id="dry" checked> Dry run (nothing changes)</label>
+      <label class="chk"><input type="checkbox" id="dry" checked> Dry run (only checks, nothing changes)</label>
       <button class="btn" id="btnApply" disabled>Apply ticked</button>
     </div>
-    <div class="divider"></div>
-    <p class="help">Undo a run with the file that downloaded when you applied it.</p>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span class="step">4</span> Undo</div>
+    <p class="help">Only needed to reverse an earlier Apply. A live run downloads an undo file: choose it here to put the old titles, URLs and descriptions back.</p>
     <div class="row">
       <input type="file" id="undoFile" accept=".json">
       <button class="btn secondary" id="btnUndo">↩ Undo</button>
     </div>
-    <div id="log"></div>
+    <div class="log" id="undoLog"></div>
   </div>
 </div>
 <script>
@@ -116,7 +133,8 @@ async function stream(url, body, onEvent) {
   if (!last || last.type === 'error') throw new Error(last?.message || 'Lost the connection');
   return last;
 }
-const log = t => { $('log').textContent += t + '\n'; };
+const log = (t, id = 'log') => { $(id).textContent += t + '\n'; };
+const plain = html => new DOMParser().parseFromString(String(html || '').replace(/<\/(p|li)>/g, '$& '), 'text/html').body.textContent.trim();
 const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<b>Saved list:</b> ${products} product(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map(r => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
 
 fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
@@ -130,29 +148,45 @@ $('btnUpload').onclick = async () => {
 
 $('btnScan').onclick = async () => {
   $('btnScan').disabled = true; $('btnApply').disabled = true;
+  $('summary').innerHTML = $('notes').innerHTML = $('table').innerHTML = ''; $('status').textContent = 'Reading the store…';
   try {
-    data = await stream('/api/rename/scan', {}, e => { if (e.type === 'status') $('status').textContent = e.message; });
-    $('status').textContent = `${data.products.length} product(s) and ${data.collections.length} collection(s) use an old name (${data.productsRead} products read).`;
+    data = await stream('/api/rename/scan', { wholeStore: $('whole').checked }, e => { if (e.type === 'status') $('status').textContent = e.message; });
+    $('status').textContent = 'Preview ready. Nothing has been changed.';
     render();
   } catch (e) { $('status').textContent = e.message; }
   $('btnScan').disabled = false;
 };
 
 const notes = x => [...(x.problems || []).map(p => `<div class="bad">${esc(p)}</div>`), ...(x.manual || []).map(m => `<div class="warn">${esc(m)}</div>`)].join('');
+const line = (name, now, after) => `<tr><td>${name}</td><td class="old">${now}</td><td>${after}</td></tr>`;
+const item = (attr, heading, lines, x) => `<div class="item"><label>${attr ? `<input type="checkbox" ${attr}>` : ''}${heading}</label>
+  <table><tr><th></th><th>Now</th><th>After</th></tr>${lines.join('')}</table><div class="notes">${notes(x)}</div></div>`;
+
 function render() {
-  $('notes').innerHTML = data.menus.map(m => `<div class="warn">Menu "${esc(m.menu)}": "${esc(m.item)}" — change by hand</div>`).join('');
-  const cols = data.collections.map((c, i) => `<tr><td>${c.after ? `<input type="checkbox" data-col="${i}" checked>` : ''}</td><td><b>Collection</b> ${esc(c.before.title)}<br><span class="muted">/${esc(c.before.handle)}</span></td>
-    <td>${c.after ? `${esc(c.after.title)}<br><span class="muted">/${esc(c.after.handle)}</span>` : ''}${notes(c)}</td></tr>`);
-  const prods = data.products.map((p, i) => `<tr><td><input type="checkbox" data-prod="${i}" ${p.problems.length ? '' : 'checked'}></td>
-    <td>${esc(p.before.title)}<br><span class="muted">/${esc(p.before.handle)}</span></td>
-    <td><input type="text" data-f="title" data-i="${i}" value="${esc(p.after.title)}"><span class="muted">/${esc(p.after.handle)}</span>
-      <input type="text" data-f="seoTitle" data-i="${i}" value="${esc(p.after.seo.title)}" title="SEO title">
-      <textarea data-f="seoDescription" data-i="${i}" rows="2" title="SEO description">${esc(p.after.seo.description)}</textarea>
-      ${p.sheetTitle && p.sheetTitle !== p.after.title ? `<div class="muted">Sheet title: ${esc(p.sheetTitle)}</div>` : ''}
-      <details><summary>Description</summary><div>${esc(p.after.descriptionHtml)}</div></details>${notes(p)}</td></tr>`);
-  $('table').innerHTML = `<tr><th><input type="checkbox" id="all" checked></th><th>Now</th><th>New (edit before applying)</th></tr>${cols.join('')}${prods.join('')}`;
-  $('all').onchange = e => document.querySelectorAll('[data-prod],[data-col]').forEach(c => { c.checked = e.target.checked; });
-  $('btnApply').disabled = !(cols.length || prods.length);
+  const cols = data.collections.map((c, i) => item(c.after ? `data-col="${i}" checked` : '', `Collection: ${esc(c.before.title)}`, c.after ? [
+    line('Name', esc(c.before.title), esc(c.after.title)), line('URL', `/${esc(c.before.handle)}`, `/${esc(c.after.handle)}`),
+    line('SEO title', '', esc(c.after.seo.title))] : [], c));
+  const prods = data.products.map((p, i) => item(`data-prod="${i}" ${p.problems.length ? '' : 'checked'}`, esc(p.before.title), [
+    line('Title', esc(p.before.title), `<input type="text" data-f="title" data-i="${i}" value="${esc(p.after.title)}">${p.sheetTitle && p.sheetTitle !== p.after.title ? `<div class="muted">Title in your file: ${esc(p.sheetTitle)}</div>` : ''}`),
+    line('URL', `/${esc(p.before.handle)}`, `/${esc(p.after.handle)}`),
+    line('SEO title', esc(p.before.seo?.title || '(none set)'), `<input type="text" data-f="seoTitle" data-i="${i}" value="${esc(p.after.seo.title)}">`),
+    line('SEO description', esc(p.before.seo?.description || '(none set)'), `<textarea data-f="seoDescription" data-i="${i}" rows="3">${esc(p.after.seo.description)}</textarea>`),
+    line('Description', `<div class="text">${esc(plain(p.before.descriptionHtml))}</div>`, `<div class="text">${esc(plain(p.after.descriptionHtml))}</div>`),
+    ...p.metafields.map(m => line(esc(`${m.namespace}.${m.key}`), esc(m.before), esc(m.value))),
+    ...(p.media.length ? [line('Photo alt text', esc(p.media[0].before), `${esc(p.media[0].alt)}${p.media.length > 1 ? ` <span class="muted">(+${p.media.length - 1} more)</span>` : ''}`)] : []),
+  ], p));
+  const tile = (n, text) => `<div class="tile"><b>${n}</b>${text}</div>`;
+  $('summary').innerHTML = `<div class="summary">${data.inFile ? tile(`${data.found} of ${data.inFile}`, 'products in your file found in the store') : ''}
+    ${tile(data.products.length, 'products will be renamed')}${tile(data.collections.filter(c => c.after).length, 'collections will be renamed')}
+    ${tile(data.products.length + data.collections.filter(c => c.after).length, 'old URLs will redirect to new ones')}</div>`;
+  $('notes').innerHTML = [
+    data.missing.length ? `<div class="box warn"><b>Not found in the store (${data.missing.length}):</b> ${data.missing.map(m => `${esc(m.title)} (UD-${esc(m.id)})`).join('; ')}</div>` : '',
+    data.menus.length ? `<div class="box warn">${data.menus.map(m => `Menu "${esc(m.menu)}": "${esc(m.item)}" — change by hand`).join('<br>')}</div>` : '',
+  ].join('');
+  const items = cols.join('') + prods.join('');
+  $('table').innerHTML = items ? `<label class="chk" style="margin-bottom:10px"><input type="checkbox" id="all" checked> Tick / untick all</label>${items}` : '<p class="muted">Nothing needs renaming.</p>';
+  if (items) $('all').onchange = e => document.querySelectorAll('[data-prod],[data-col]').forEach(c => { c.checked = e.target.checked; });
+  $('btnApply').disabled = !items;
 }
 
 $('btnApply').onclick = async () => {
@@ -185,11 +219,11 @@ $('btnApply').onclick = async () => {
 $('btnUndo').onclick = async () => {
   const f = $('undoFile').files[0]; if (!f) return;
   if (!confirm('Put back the old names from this file?')) return;
-  $('log').textContent = '';
+  $('undoLog').textContent = '';
   try {
-    await stream('/api/rename/undo', JSON.parse(await f.text()), e => { if (e.type === 'progress') log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`); });
-    log('Undo finished.');
-  } catch (e) { log(e.message); }
+    await stream('/api/rename/undo', JSON.parse(await f.text()), e => { if (e.type === 'progress') log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`, 'undoLog'); });
+    log('Undo finished.', 'undoLog');
+  } catch (e) { log(e.message, 'undoLog'); }
 };
 </script>
 </body>

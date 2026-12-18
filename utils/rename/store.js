@@ -2,7 +2,7 @@
  * Shopify side of renaming. Every function takes (gql, client) so tests can use a fake.
  * The name book lives in a shop metafield (ud_app.name_book): Render wipes its disk on restart.
  */
-const { planProduct, planCollection } = require('./plan');
+const { planProduct, planCollection, cfsIdOf } = require('./plan');
 const N = require('./nameBook');
 
 const NS = 'ud_app', KEY = 'name_book';
@@ -71,16 +71,50 @@ async function all(gql, client, query, root, onPage) {
   } while (after);
 }
 
-/** Read-only: every product, collection and menu item that still uses an old name (audit, preview and "check names") */
-async function scan(gql, client, book, writer, progress = () => {}) {
+const Q_BY_SKU = `query bySku($q: String!, $after: String) { productVariants(first: 100, query: $q, after: $after) {
+  pageInfo { hasNextPage endCursor } nodes { product { id } } } }`;
+const Q_BY_IDS = `query byIds($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { ${PRODUCT_FIELDS} } } }`;
+
+/** Only the products of the team's file, found by their SKU (UD-{CFS id} or UD-{CFS id}-{variant}) */
+async function listed(gql, client, cfsIds, onProduct) {
+  const ids = new Set();
+  for (let i = 0; i < cfsIds.length; i += 20) {
+    const q = cfsIds.slice(i, i + 20).map(n => `sku:UD-${n} OR sku:UD-${n}-*`).join(' OR ');
+    let after = null;
+    do {
+      const d = (await gql(client, Q_BY_SKU, { q, after })).productVariants;
+      for (const v of d.nodes) ids.add(v.product.id);
+      after = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null;
+    } while (after);
+  }
+  const list = [...ids];
+  for (let i = 0; i < list.length; i += 8) {
+    for (const node of (await gql(client, Q_BY_IDS, { ids: list.slice(i, i + 8) })).nodes) if (node) await onProduct(node);
+  }
+}
+
+/**
+ * Read-only preview. With a product file, only those products are read, unless wholeStore is asked for
+ * (that also finds the same names on products that are not in the file). Collections and menus are always checked.
+ */
+async function scan(gql, client, book, writer, progress = () => {}, { wholeStore = false } = {}) {
   const products = [], collections = [], menus = [];
   let seen = 0;
-  await all(gql, client, Q_PRODUCTS, 'products', async node => {
+  const wanted = Object.keys(book.products || {});
+  const fileOnly = !wholeStore && wanted.length > 0;
+  const found = new Set();
+  const look = async node => {
     const p = shape(node);
+    const cfsId = cfsIdOf(p);
+    // another colour's product can carry a listed SKU too: only the product's own id counts
+    if (fileOnly && !book.products[cfsId]) return;
+    if (book.products?.[cfsId]) found.add(cfsId);
     const plan = await planProduct(p, book, writer);
-    if (plan) products.push({ id: p.id, status: p.status, updatedAt: p.updatedAt, before: { title: p.title, handle: p.handle, seo: p.seo }, ...plan });
-    if (++seen % 100 === 0) progress(`Read ${seen} products…`);
-  });
+    if (plan) products.push({ id: p.id, status: p.status, updatedAt: p.updatedAt, before: { title: p.title, handle: p.handle, seo: p.seo, descriptionHtml: p.descriptionHtml }, ...plan });
+    if (++seen % (fileOnly ? 8 : 100) === 0) progress(`Read ${seen} products…`);
+  };
+  if (fileOnly) await listed(gql, client, wanted, look);
+  else await all(gql, client, Q_PRODUCTS, 'products', look);
   await all(gql, client, Q_COLLECTIONS, 'collections', async node => {
     const c = shapeCol(node), plan = planCollection(c, book.rules);
     if (plan) collections.push({ id: c.id, before: { title: c.title, handle: c.handle }, ...plan });
@@ -90,7 +124,8 @@ async function scan(gql, client, book, writer, progress = () => {}) {
     const walk = (menu, items) => { for (const i of items || []) { if (N.mentions(i.title, book.rules).length) menus.push({ menu: menu, item: i.title }); walk(menu, i.items); } };
     for (const m of d.menus.nodes) walk(m.title, m.items);
   } catch (e) { menus.push({ menu: '(could not read menus)', item: e.message }); }
-  return { products, collections, menus, productsRead: seen };
+  const missing = wanted.filter(id => !found.has(id)).map(id => ({ id, title: book.products[id].title }));
+  return { products, collections, menus, productsRead: seen, fileOnly, inFile: wanted.length, found: found.size, missing };
 }
 
 /** New handle must be free; otherwise Shopify would refuse or add a number */

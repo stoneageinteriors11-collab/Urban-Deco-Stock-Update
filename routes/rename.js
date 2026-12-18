@@ -71,7 +71,7 @@ router.post('/scan', async (req, res) => {
     const client = S.graphqlClient();
     const book = await store.loadBook(S.gql, client);
     if (!book.rules.length && !Object.keys(book.products).length) throw new Error('Upload the name list first');
-    send({ type: 'done', ...(await store.scan(S.gql, client, book, getWriter(), message => send({ type: 'status', message }))) });
+    send({ type: 'done', ...(await store.scan(S.gql, client, book, getWriter(), message => send({ type: 'status', message }), { wholeStore: req.body?.wholeStore === true })) });
   } catch (e) { logRunError('rename: scan', {}, e); send({ type: 'error', message: e.message }); }
   end();
 });
