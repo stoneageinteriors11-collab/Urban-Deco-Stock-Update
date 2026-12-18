@@ -15,6 +15,7 @@ const multer = require('multer');
 const XLSX = require('xlsx');
 const { _shared: S } = require('./brandsync');
 const N = require('../utils/rename/nameBook');
+const P = require('../utils/rename/productSheet');
 const store = require('../utils/rename/store');
 const { getWriter } = require('../utils/rename/writers');
 const { logRunError } = require('../utils/shopifyGql');
@@ -25,8 +26,10 @@ const DIR = path.join(__dirname, '../uploads/rename-undo');
 const runFile = id => (/^rename-\d{14}$/.test(String(id)) ? path.join(DIR, `${id}.json`) : null);
 let busy = false;   // one apply / undo at a time
 
+const summary = b => ({ rules: b.rules, products: Object.keys(b.products || {}).length, useSheetText: !!b.useSheetText });
+
 router.get('/book', async (req, res) => {
-  try { res.json({ rules: (await store.loadBook(S.gql, S.graphqlClient())).rules, writer: getWriter().id }); }
+  try { res.json({ ...summary(await store.loadBook(S.gql, S.graphqlClient())), writer: getWriter().id }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -34,11 +37,20 @@ router.post('/book', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) throw new Error('No file');
     const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-    const { rules, problems } = N.parseRows(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' }));
-    if (problems.length) return res.status(400).json({ error: problems.join('\n') });
-    if (!rules.length) throw new Error('The sheet has no names');
-    await store.saveBook(S.gql, S.graphqlClient(), rules);
-    res.json({ rules });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+    const sheet = P.isProductSheet(rows) ? P.parseProductSheet(rows) : { ...N.parseRows(rows), products: {} };
+    if (sheet.problems.length) return res.status(400).json({ error: sheet.problems.join('\n') });
+    if (!sheet.rules.length && !Object.keys(sheet.products).length) throw new Error('The sheet has no names');
+    const client = S.graphqlClient();
+    // sheets arrive one range at a time, so they add to the list unless "replace" is ticked
+    const old = req.body?.replace === 'true' ? { rules: [], products: {} } : await store.loadBook(S.gql, client);
+    const key = r => `${N.norm(r.vendor)}|${N.norm(r.from)}|${N.norm(r.productType)}`;
+    const rules = [...new Map([...old.rules, ...sheet.rules].map(r => [key(r), r])).values()];
+    const clashes = N.checkRules(rules);
+    if (clashes.length) return res.status(400).json({ error: `Clashes with the saved list:\n${clashes.join('\n')}` });
+    const book = { rules, products: { ...old.products, ...sheet.products }, useSheetText: req.body?.useSheetText === 'true' };
+    await store.saveBook(S.gql, client, book);
+    res.json(summary(book));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -57,9 +69,9 @@ router.post('/scan', async (req, res) => {
   const { send, end } = sse(res);
   try {
     const client = S.graphqlClient();
-    const { rules } = await store.loadBook(S.gql, client);
-    if (!rules.length) throw new Error('Upload the name list first');
-    send({ type: 'done', ...(await store.scan(S.gql, client, rules, getWriter(), message => send({ type: 'status', message }))) });
+    const book = await store.loadBook(S.gql, client);
+    if (!book.rules.length && !Object.keys(book.products).length) throw new Error('Upload the name list first');
+    send({ type: 'done', ...(await store.scan(S.gql, client, book, getWriter(), message => send({ type: 'status', message }))) });
   } catch (e) { logRunError('rename: scan', {}, e); send({ type: 'error', message: e.message }); }
   end();
 });
@@ -81,11 +93,11 @@ router.post('/apply', async (req, res) => {
   };
   try {
     const client = S.graphqlClient();
-    const { rules } = await store.loadBook(S.gql, client);
+    const book = await store.loadBook(S.gql, client);
     const writer = getWriter();
     // collections after products, so a failed run leaves the collection name pointing at unrenamed products
-    const jobs = [...products.map(it => () => store.applyProduct(S.gql, client, it, rules, writer, { dryRun, onBefore })),
-      ...collections.map(it => () => store.applyCollection(S.gql, client, it, rules, { dryRun, onBefore }))];
+    const jobs = [...products.map(it => () => store.applyProduct(S.gql, client, it, book, writer, { dryRun, onBefore })),
+      ...collections.map(it => () => store.applyCollection(S.gql, client, it, book, { dryRun, onBefore }))];
     for (let i = 0; i < jobs.length; i++) {
       let row;
       try { row = await jobs[i](); }

@@ -28,8 +28,10 @@
 
   <section>
     <h2>1. Name list</h2>
-    <p class="muted">Excel or CSV with columns: <b>Old name</b>, <b>New name</b>. Optional: <b>Type</b> (Range or Model), <b>Brand</b>, <b>Category</b>. Uploading replaces the saved list. New imports from CFS use it automatically.</p>
+    <p class="muted">The team's product sheet (<b>Product Id</b>, <b>Product Name</b>, <b>Shopify Name</b>, <b>Shopify Name vShortDesc</b>), or a short list with <b>Old name</b> and <b>New name</b>. Each upload adds to the saved list. New imports from CFS use it automatically.</p>
     <input type="file" id="file" accept=".xlsx,.xls,.csv"> <button id="btnUpload">Upload</button>
+    <p><label><input type="checkbox" id="useSheet"> Use the sheet's own titles and descriptions (unticked: templates write them)</label><br>
+    <label><input type="checkbox" id="replace"> Replace the saved list instead of adding to it</label></p>
     <div id="book"></div>
   </section>
 
@@ -71,15 +73,15 @@ async function stream(url, body, onEvent) {
   return last;
 }
 const log = t => { $('log').textContent += t + '\n'; };
-const showBook = rules => { $('book').innerHTML = rules.length ? `<p>${rules.map(r => `${esc(r.from)} → <b>${esc(r.to)}</b> <span class="muted">(${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''})</span>`).join('<br>')}</p>` : '<p class="muted">No names saved yet.</p>'; };
+const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<p>${products} product(s) listed · titles from ${useSheetText ? 'the sheet' : 'templates'}</p><p>${rules.map(r => `${esc(r.from)} → <b>${esc(r.to)}</b> <span class="muted">(${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''})</span>`).join('<br>')}</p>` : '<p class="muted">No names saved yet.</p>'; };
 
-fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j.rules)));
+fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
 
 $('btnUpload').onclick = async () => {
   const f = $('file').files[0]; if (!f) return;
-  const form = new FormData(); form.append('file', f);
+  const form = new FormData(); form.append('useSheetText', $('useSheet').checked); form.append('replace', $('replace').checked); form.append('file', f);
   const j = await (await fetch('/api/rename/book', { method: 'POST', body: form })).json();
-  if (j.error) $('book').innerHTML = `<p class="bad">${esc(j.error).replace(/\n/g, '<br>')}</p>`; else showBook(j.rules);
+  if (j.error) $('book').innerHTML = `<p class="bad">${esc(j.error).replace(/\n/g, '<br>')}</p>`; else showBook(j);
 };
 
 $('btnScan').onclick = async () => {
@@ -102,6 +104,7 @@ function render() {
     <td><input type="text" data-f="title" data-i="${i}" value="${esc(p.after.title)}"><span class="muted">/${esc(p.after.handle)}</span>
       <input type="text" data-f="seoTitle" data-i="${i}" value="${esc(p.after.seo.title)}" title="SEO title">
       <textarea data-f="seoDescription" data-i="${i}" rows="2" title="SEO description">${esc(p.after.seo.description)}</textarea>
+      ${p.sheetTitle && p.sheetTitle !== p.after.title ? `<div class="muted">Sheet title: ${esc(p.sheetTitle)}</div>` : ''}
       <details><summary>Description</summary><div>${esc(p.after.descriptionHtml)}</div></details>${notes(p)}</td></tr>`);
   $('table').innerHTML = `<tr><th><input type="checkbox" id="all" checked></th><th>Now</th><th>New (edit before applying)</th></tr>${cols.join('')}${prods.join('')}`;
   $('all').onchange = e => document.querySelectorAll('[data-prod],[data-col]').forEach(c => { c.checked = e.target.checked; });

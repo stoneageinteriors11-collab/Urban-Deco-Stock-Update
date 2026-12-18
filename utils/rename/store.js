@@ -11,6 +11,7 @@ const M_SET = `mutation s($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields
 
 const PRODUCT_FIELDS = `id title handle vendor productType status tags descriptionHtml updatedAt seo { title description }
   options { name values }
+  variants(first: 1) { nodes { sku } }
   metafields(first: 60) { nodes { namespace key type value } }
   media(first: 30) { nodes { id alt } }`;
 const Q_PRODUCTS = `query p($after: String) { products(first: 8, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${PRODUCT_FIELDS} } } }`;
@@ -24,20 +25,41 @@ const M_COLLECTION = `mutation cu($input: CollectionInput!) { collectionUpdate(i
 const M_FILES = `mutation f($files: [FileUpdateInput!]!) { fileUpdate(files: $files) { userErrors { field message } } }`;
 
 const check = (r, what) => { if (r?.userErrors?.length) throw new Error(`${what}: ${r.userErrors.map(e => e.message).join('; ')}`); };
-const shape = p => p && ({ ...p, metafields: p.metafields?.nodes || [], media: (p.media?.nodes || []).filter(m => m.id) });
+const shape = p => p && ({ ...p, sku: p.variants?.nodes?.[0]?.sku || '', metafields: p.metafields?.nodes || [], media: (p.media?.nodes || []).filter(m => m.id) });
 const shapeCol = c => c && ({ ...c, rules: c.ruleSet?.rules || [] });
+
+// JSON metafields have a size limit, so the per-product rows are split over several
+const CHUNK = 60000;
+const productKey = i => `name_book_products_${i}`;
 
 async function loadBook(gql, client) {
   const d = await gql(client, Q_BOOK);
-  if (!d.shop.metafield?.value) return { shopId: d.shop.id, rules: [] };
-  const rules = JSON.parse(d.shop.metafield.value);   // unreadable = stop, never import with old names
-  return { shopId: d.shop.id, rules: rules.filter(r => r.from && r.to) };
+  const book = { shopId: d.shop.id, rules: [], products: {}, useSheetText: false, parts: 0 };
+  if (!d.shop.metafield?.value) return book;
+  const saved = JSON.parse(d.shop.metafield.value);   // unreadable = stop, never import with old names
+  if (Array.isArray(saved)) return { ...book, rules: saved.filter(r => r.from && r.to) };
+  Object.assign(book, { rules: (saved.rules || []).filter(r => r.from && r.to), useSheetText: !!saved.useSheetText, parts: saved.parts || 0 });
+  for (let i = 0; i < book.parts; i++) {
+    const p = await gql(client, `query { shop { part: metafield(namespace: "${NS}", key: "${productKey(i)}") { value } } }`);
+    Object.assign(book.products, JSON.parse(p.shop.part.value));
+  }
+  return book;
 }
 
-async function saveBook(gql, client, rules) {
+async function saveBook(gql, client, { rules, products = {}, useSheetText = false }) {
   const { shopId } = await loadBook(gql, client);
-  const r = await gql(client, M_SET, { m: [{ ownerId: shopId, namespace: NS, key: KEY, type: 'json', value: JSON.stringify(rules) }] });
-  check(r.metafieldsSet, 'Saving the name list');
+  const parts = [];
+  let cur = {}, size = 0;
+  for (const [id, row] of Object.entries(products)) {
+    const len = JSON.stringify(row).length + id.length + 4;
+    if (size && size + len > CHUNK) { parts.push(cur); cur = {}; size = 0; }
+    cur[id] = row; size += len;
+  }
+  if (size) parts.push(cur);
+  const mf = (key, value) => ({ ownerId: shopId, namespace: NS, key, type: 'json', value: JSON.stringify(value) });
+  // the parts first, the index last: a failed save leaves the old index in place
+  for (const [i, part] of parts.entries()) check((await gql(client, M_SET, { m: [mf(productKey(i), part)] })).metafieldsSet, 'Saving the name list');
+  check((await gql(client, M_SET, { m: [mf(KEY, { rules, useSheetText, parts: parts.length })] })).metafieldsSet, 'Saving the name list');
 }
 
 async function all(gql, client, query, root, onPage) {
@@ -60,12 +82,12 @@ async function scan(gql, client, book, writer, progress = () => {}) {
     if (++seen % 100 === 0) progress(`Read ${seen} products…`);
   });
   await all(gql, client, Q_COLLECTIONS, 'collections', async node => {
-    const c = shapeCol(node), plan = planCollection(c, book);
+    const c = shapeCol(node), plan = planCollection(c, book.rules);
     if (plan) collections.push({ id: c.id, before: { title: c.title, handle: c.handle }, ...plan });
   });
   try {
     const d = await gql(client, Q_MENUS);
-    const walk = (menu, items) => { for (const i of items || []) { if (N.mentions(i.title, book).length) menus.push({ menu: menu, item: i.title }); walk(menu, i.items); } };
+    const walk = (menu, items) => { for (const i of items || []) { if (N.mentions(i.title, book.rules).length) menus.push({ menu: menu, item: i.title }); walk(menu, i.items); } };
     for (const m of d.menus.nodes) walk(m.title, m.items);
   } catch (e) { menus.push({ menu: '(could not read menus)', item: e.message }); }
   return { products, collections, menus, productsRead: seen };
@@ -90,7 +112,7 @@ async function applyProduct(gql, client, { id, edits = {}, updatedAt }, book, wr
   const after = { ...plan.after, title: edits.title?.trim() || plan.after.title,
     seo: { title: edits.seoTitle?.trim() || plan.after.seo.title, description: edits.seoDescription?.trim() || plan.after.seo.description } };
   const { problemsIn } = require('./plan');
-  const problems = problemsIn(after, N.rulesFor(p, book));
+  const problems = problemsIn(after, N.rulesFor(p, book.rules));
   if (problems.length) return { status: 'error', message: `${problems.join('; ')} · ${p.title}` };
   if (after.handle !== p.handle && await handleTaken(gql, client, 'product', after.handle, p.id)) return { status: 'error', message: `The URL /${after.handle} is already used · ${p.title}` };
   const message = `${p.title} → ${after.title}`;
@@ -123,7 +145,7 @@ async function writeCollection(gql, client, id, fields, oldHandle) {
 async function applyCollection(gql, client, { id }, book, { dryRun = true, onBefore = () => {} } = {}) {
   const c = shapeCol((await gql(client, Q_COLLECTION, { id })).collection);
   if (!c) return { status: 'error', message: 'Collection no longer exists' };
-  const plan = planCollection(c, book);
+  const plan = planCollection(c, book.rules);
   if (!plan?.after) return { status: 'skipped', message: `No old name left · ${c.title}` };
   if (plan.after.handle !== c.handle && await handleTaken(gql, client, 'collection', plan.after.handle, c.id)) return { status: 'error', message: `The URL /${plan.after.handle} is already used · ${c.title}` };
   const message = `Collection ${c.title} → ${plan.after.title}`;

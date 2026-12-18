@@ -6,6 +6,8 @@
  */
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const norm = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+// CFS calls Urban Deco's own brand "Humz"; in the store it is "Urban Deco"
+const storeVendor = v => (norm(v) === 'humz' ? 'Urban Deco' : String(v || '').trim());
 /** Whole word only: "Milan" never matches "Milano" */
 const wordRe = (name, flags = 'gi') => new RegExp(`(?<![A-Za-z0-9])${esc(name).replace(/ +/g, '[ \\-]+')}(?![A-Za-z0-9])`, flags);
 const has = (text, name) => wordRe(name, 'i').test(String(text || ''));
@@ -56,7 +58,7 @@ function checkRules(rules) {
 /** Rules that apply to a product ({ title, vendor, productType, tags }). Longest old name first. */
 function rulesFor(product, rules) {
   return rules.filter(r => {
-    if (r.vendor && norm(r.vendor) !== norm(product.vendor)) return false;
+    if (r.vendor && norm(storeVendor(r.vendor)) !== norm(storeVendor(product.vendor))) return false;
     if (r.productType && !norm(`${product.productType} ${product.title}`).includes(norm(r.productType))) return false;
     if (has(product.title, r.from)) return true;
     // range: also products that only carry the CFS range as a tag ("Urban Deco Milan")
@@ -90,4 +92,4 @@ function swapHandle(handle, rules) {
 
 const mentions = (text, rules) => rules.filter(r => has(text, r.from)).map(r => r.from);
 
-module.exports = { parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug };
+module.exports = { parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };

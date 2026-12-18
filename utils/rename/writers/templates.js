@@ -23,16 +23,47 @@ const KINDS = [
   [/mirror|vase|clock|rug/i, 'an easy way to finish a room'],
 ];
 
+// Other words buyers search for the same thing (first match wins, so a set is not read as its chairs)
+const SEARCHED_AS = [
+  [/dining set|table (and|&) chairs/i, 'Kitchen Table and Chairs'],
+  [/sideboard/i, 'Storage Cabinet'],
+  [/console table/i, 'Hallway Table'],
+  [/coffee table/i, 'Living Room Table'],
+  [/(side|lamp) table/i, 'End Table'],
+  [/dining table/i, 'Kitchen Table'],
+  [/bar stool/i, 'Kitchen Breakfast Stool'],
+  [/dining chair/i, 'Kitchen Chair'],
+  [/tv (unit|stand|cabinet)/i, 'Media Unit'],
+  [/bedside/i, 'Nightstand'],
+  [/bookcase/i, 'Display Shelving'],
+];
+// Style and shape words, used only when the product's own text says them
+const STYLES = ['Modern', 'Contemporary', 'Industrial', 'Rustic', 'Scandinavian', 'Extending', 'Swivel', 'Rectangular', 'Round', 'Oval', 'Square', 'Fluted'];
+
+function keywords(f, head) {
+  const text = `${f.features.join(' ')} ${String(f.body || '').replace(/<[^>]*>/g, ' ')}`;
+  const says = w => new RegExp(`\\b${w}\\b`, 'i').test(text) && !new RegExp(`\\b(not|non|no)[ -]${w}\\b`, 'i').test(text);
+  const styles = STYLES.filter(w => says(w) && !new RegExp(`\\b${w}\\b`, 'i').test(`${head} ${f.features.join(" ")}`)).slice(0, 2);
+  const other = (SEARCHED_AS.find(([re]) => re.test(f.noun)) || [null, ''])[1];
+  const cm = [...new Set(f.sizes.flatMap(s => String(s).match(/\b\d{2,3} ?cm\b/gi) || []).map(s => s.replace(' ', '')))];
+  const sizes = cm.length && !cm.some(s => head.includes(s)) ? list(cm.slice(0, 4)).replace(' and ', ' & ') : '';
+  return { styles, other, phrase: other ? [...styles, other].join(' ') : styles.length ? `${styles.join(' ')} Design` : '', sizes };
+}
+
 async function write(f) {
   const kind = (KINDS.find(([re]) => re.test(f.noun)) || [null, 'a smart addition to the home'])[1];
   // the material / colour segment goes into the heading, the other features stay after the dash
   const lead = f.lead && !f.noun.toLowerCase().includes(f.lead.toLowerCase()) ? `${f.lead} ` : '';
   const head = `${f.pack}${f.name} ${lead}${f.noun}`.replace(/\s+/g, ' ').trim();
-  const title = clip([head, f.features.join(' | ')].filter(Boolean).join(' - '), 255);
-  const seoTitle = clip(`${head} | ${SHOP}`.length <= 70 ? `${head} | ${SHOP}` : head, 70);
+  const k = keywords(f, head);
+  const tail = [k.phrase, k.sizes, ...f.features].filter(Boolean);
+  const title = clip([head, tail.join(' | ')].filter(Boolean).join(' - '), 255);
+  // the fullest version that fits in Google's title width
+  const seoTitle = [k.other && `${head} - ${k.other} | ${SHOP}`, `${head} | ${SHOP}`, head, `${head.split(" with ")[0]} | ${SHOP}`, head.split(" with ")[0]].find(t => t && t.length <= 70) || clip(head, 70);
 
   const points = [...new Set([f.lead, ...f.features].filter(x => x && !/available/i.test(x)))];
-  const intro = `The ${head} from ${SHOP} is ${kind}.${points.length ? ` It features ${list(points)}.` : ''}`;
+  const also = k.other ? ` A ${[...k.styles, k.other].join(' ').toLowerCase()} for UK homes.` : '';
+  const intro = `The ${head} from ${SHOP} is ${kind}.${also}${points.length ? ` It features ${list(points)}.` : ''}`;
   const facts = [
     ['Range', f.name], ['Product', f.noun], ['Material and finish', f.material || f.lead], ['Colours', f.colours.join(', ')], ['Sizes', f.sizes.join(', ')],
   ].filter(([, v]) => v);
@@ -40,7 +71,7 @@ async function write(f) {
     + (f.body ? `\n${f.body}` : '');   // the existing description (old name already swapped) is kept below
 
   const choice = [f.colours.length > 1 && 'colours', f.sizes.length > 1 && 'sizes'].filter(Boolean);
-  const seoDescription = clip(`Shop the ${head} at ${SHOP}.${points.length ? ` ${list(points.slice(0, 3))}.` : ''}${choice.length ? ` Choose your ${list(choice)}.` : ''} Order online today.`, 160);
+  const seoDescription = clip(`Shop the ${head} at ${SHOP}.${k.phrase ? ` ${k.phrase}${k.sizes ? ` in ${k.sizes}` : ''}.` : ''}${points.length ? ` ${list(points.slice(0, 3))}.` : ''}${choice.length ? ` Choose your ${list(choice)}.` : ''} Order online today.`, 160);
 
   return { title, descriptionHtml, seoTitle, seoDescription, imageAlt: clip(head, 125) };
 }

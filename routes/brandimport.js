@@ -537,7 +537,7 @@ async function buildPlan(s, client, send = () => {}) {
     rangeOwners.set(B.normTitle(c.title), new Set(d.collection.products.nodes.map(n => n.vendor)));
   }
   const collections = rangeOwners.size ? B.planCollections(planProducts, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
-  s.nameBook = (await nameStore.loadBook(gql, client)).rules;   // SEO renaming: new collections get the new range name
+  s.nameBook = await nameStore.loadBook(gql, client);   // SEO renaming: new collections get the new range name
   renameCollections(collections, B.productVendor(s.brand), s.nameBook);
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
   attachRangeImages({ ...s, plan: { collections } });
@@ -968,7 +968,7 @@ function manualCollectionIds(s, p) {
   return { ids, notYet };
 }
 
-const renamed = (s, input) => renameInput(input, { vendor: input.vendor }, s.nameBook || [], getWriter());
+const renamed = (s, input) => renameInput(input, { vendor: input.vendor }, s.nameBook || { rules: [], products: {} }, getWriter());
 
 router.post('/create', async (req, res) => {
   const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';

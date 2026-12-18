@@ -5,18 +5,22 @@
  */
 const N = require('./nameBook');
 const { colourWords } = require('../colourMatch');
+const { clip } = require('./writers/templates');
 
 const TEXT_TYPES = new Set(['single_line_text_field', 'multi_line_text_field', 'list.single_line_text_field', 'rich_text_field']);
 const MATERIALS = /\b(marble|oak|pine|wood|wooden|walnut|acacia|mango|glass|metal|steel|leather|fabric|velvet|linen|boucle|ceramic|stone|concrete|rattan)\b/i;
 
 /** Title "4 x Diego Dining Chair - Swivel | Grey Leather | …" → pack, noun, lead (material/colour), other features */
 function factsFrom(product, rules) {
-  const main = rules[0];
+  // the heading takes the name that comes first in the title (the range, not the chair inside a set)
+  const at = r => { const i = String(product.title).toLowerCase().indexOf(r.from.toLowerCase()); return i < 0 ? Infinity : i; };
+  const main = [...rules].sort((a, b) => at(a) - at(b))[0];
   const parts = String(product.title).split(/\s+[-–—]\s+|\s*\|\s*/).map(s => s.trim()).filter(Boolean);
   const pack = (parts[0].match(/^(\d+\s*x\s+|set of \d+\s+)/i) || [''])[0];
   const stripped = parts[0].slice(pack.length);
   let noun = stripped;
-  for (const r of rules) noun = noun.replace(new RegExp(`(^|\\s)${r.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`, 'i'), '$1');
+  noun = noun.replace(new RegExp(`(^|\\s)${main.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`, 'i'), '$1');
+  noun = N.swapText(noun, rules);
   noun = noun.replace(/^\s*urban deco\s+/i, '').replace(/\s+/g, ' ').trim() || product.productType || '';
   const rest = parts.slice(1).map(p => N.swapText(p, rules));
   const leadAt = rest.findIndex(p => !/available|legs?\b|sizes?\b/i.test(p) && (MATERIALS.test(p) || colourWords(p).size));
@@ -44,11 +48,32 @@ function metafieldChanges(metafields, rules) {
   return { changes, manual };
 }
 
-/** Everything that would change on a product, or null when no rule applies */
+/** CFS product id: custom.iproductid, else the first variant's UD-{id} SKU */
+function cfsIdOf(product) {
+  const mf = (product.metafields || []).find(m => m.namespace === 'custom' && m.key === 'iproductid')?.value;
+  return /^\d+$/.test(String(mf || '')) ? String(mf) : (String(product.sku || '').match(/^UD-(\d+)/i) || [])[1] || null;
+}
+
+/** The team's own title and description from the sheet, in the shape a writer returns */
+function fromSheet(row) {
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return {
+    title: row.title, descriptionHtml: row.description ? `<p>${esc(row.description)}</p>` : null,
+    seoTitle: clip(row.title, 70), seoDescription: clip(row.description || row.title, 160),
+  };
+}
+
+/** Everything that would change on a product, or null when nothing applies. book: { rules, products, useSheetText } */
 async function planProduct(product, book, writer) {
-  const rules = N.rulesFor(product, book);
-  if (!rules.length) return null;
-  const written = await writer.write(factsFrom(product, rules));
+  const rules = N.rulesFor(product, book.rules);
+  const row = book.products?.[cfsIdOf(product)];
+  // Templates write the text, unless staff chose the sheet's, or the sheet's change can't be read as a name swap
+  // (a product that already carries a new name was renamed before: leave it)
+  const unread = row && !rules.length && !book.rules.some(r => N.has(product.title, r.to));
+  const sheet = row && product.title !== row.title && (book.useSheetText || unread) ? fromSheet(row) : null;
+  if (!rules.length && !sheet) return null;
+  const written = sheet || await writer.write(factsFrom(product, rules));
+  if (written.descriptionHtml === null) written.descriptionHtml = N.swapHtml(product.descriptionHtml, rules);
   const mf = metafieldChanges(product.metafields, rules);
   const after = {
     title: written.title, handle: N.swapHandle(product.handle, rules), descriptionHtml: written.descriptionHtml,
@@ -58,7 +83,7 @@ async function planProduct(product, book, writer) {
   const manual = [...mf.manual];
   for (const o of product.options || []) if (o.values.some(v => N.mentions(v, rules).length)) manual.push(`Option "${o.name}" has a value with the old name`);
   return {
-    rules: rules.map(r => ({ from: r.from, to: r.to })), writer: writer.id, after, metafields: mf.changes, media, manual,
+    rules: rules.map(r => ({ from: r.from, to: r.to })), writer: sheet ? 'sheet' : writer.id, after, sheetTitle: row?.title || null, metafields: mf.changes, media, manual,
     problems: problemsIn(after, rules),
   };
 }
@@ -67,7 +92,7 @@ async function planProduct(product, book, writer) {
 function problemsIn(after, rules) {
   const text = [after.title, after.handle, after.descriptionHtml.replace(/<[^>]*>/g, ' '), after.seo?.title, after.seo?.description].join(' \n ');
   const out = N.mentions(text, rules).map(n => `"${n}" is still there`);
-  if (!N.has(after.title, rules[0].to)) out.push(`The title does not contain "${rules[0].to}"`);
+  if (rules.length && !rules.some(r => N.has(after.title, r.to))) out.push(`The title does not contain "${rules.map(r => r.to).join('" or "')}"`);
   return out;
 }
 
@@ -91,4 +116,4 @@ function planCollection(c, book) {
   };
 }
 
-module.exports = { factsFrom, planProduct, planCollection, metafieldChanges, problemsIn };
+module.exports = { factsFrom, cfsIdOf, planProduct, planCollection, metafieldChanges, problemsIn };

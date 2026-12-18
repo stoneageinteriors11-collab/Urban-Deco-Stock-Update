@@ -54,4 +54,5 @@
 - Built on branch feature/seo-rename, not committed: name list upload, template writer, preview, apply, undo, Brand Import hook. Page: /rename.html.
 - Tested against a fake store only (node test/rename.test.js). Never run on the live store.
 - Descriptions are a new intro and fact list, followed by the old text with names swapped.
-- Still to do: check the real Excel headings, then a dry run on Milan.
+- Reads the team's sample sheet (26 Humz Milan products, Milan to Rio plus 7 chair names). Products are matched by CFS Product Id.
+- Still to do: confirm the chair renames apply to stand-alone chairs, then a dry run on Milan.

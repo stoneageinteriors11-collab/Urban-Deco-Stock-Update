@@ -6,15 +6,15 @@ const { planProduct } = require('./plan');
 
 /** productSet input → the same input with the new name (unchanged when no rule matches) */
 async function renameInput(input, { vendor }, book, writer) {
-  if (!book.length) return input;
+  if (!book.rules.length && !Object.keys(book.products || {}).length) return input;
   const plan = await planProduct({
     title: input.title, handle: input.handle, vendor, productType: input.productType, tags: input.tags,
-    descriptionHtml: input.descriptionHtml, seo: input.seo, metafields: input.metafields,
+    descriptionHtml: input.descriptionHtml, seo: input.seo, metafields: input.metafields, sku: input.variants?.[0]?.sku,
     options: (input.productOptions || []).map(o => ({ name: o.name, values: o.values.map(v => v.name) })),
   }, book, writer);
   if (!plan) return input;
   if (plan.problems.length) throw new Error(`Renaming failed: ${plan.problems.join('; ')} — not created`);
-  const rules = book.filter(r => plan.rules.some(x => x.from === r.from));
+  const rules = book.rules.filter(r => plan.rules.some(x => x.from === r.from));
   const changed = new Map(plan.metafields.map(m => [`${m.namespace}.${m.key}`, m.value]));
   const swapMf = list => list.map(m => (changed.has(`${m.namespace}.${m.key}`) ? { ...m, value: changed.get(`${m.namespace}.${m.key}`) } : m));
   return {
@@ -28,7 +28,7 @@ async function renameInput(input, { vendor }, book, writer) {
 function renameCollections(collections, vendor, book) {
   for (const c of collections) {
     if (c.status === 'exists') continue;
-    const rules = book.filter(r => r.type === 'range' && (!r.vendor || N.norm(r.vendor) === N.norm(vendor)) && N.has(c.title, r.from));
+    const rules = book.rules.filter(r => r.type === 'range' && (!r.vendor || N.norm(N.storeVendor(r.vendor)) === N.norm(vendor)) && N.has(c.title, r.from));
     if (rules.length) c.title = N.swapText(c.title, rules);
   }
   return collections;
