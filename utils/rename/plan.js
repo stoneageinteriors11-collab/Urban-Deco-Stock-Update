@@ -1,0 +1,94 @@
+/**
+ * One product / collection → what would change. Pure logic (the writer is passed in).
+ *   product: { title, handle, vendor, productType, tags, descriptionHtml, seo: { title, description },
+ *              metafields: [{ namespace, key, type, value, ownerId }], media: [{ id, alt }], options: [{ name, values }] }
+ */
+const N = require('./nameBook');
+const { colourWords } = require('../colourMatch');
+
+const TEXT_TYPES = new Set(['single_line_text_field', 'multi_line_text_field', 'list.single_line_text_field', 'rich_text_field']);
+const MATERIALS = /\b(marble|oak|pine|wood|wooden|walnut|acacia|mango|glass|metal|steel|leather|fabric|velvet|linen|boucle|ceramic|stone|concrete|rattan)\b/i;
+
+/** Title "4 x Diego Dining Chair - Swivel | Grey Leather | …" → pack, noun, lead (material/colour), other features */
+function factsFrom(product, rules) {
+  const main = rules[0];
+  const parts = String(product.title).split(/\s+[-–—]\s+|\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+  const pack = (parts[0].match(/^(\d+\s*x\s+|set of \d+\s+)/i) || [''])[0];
+  const stripped = parts[0].slice(pack.length);
+  let noun = stripped;
+  for (const r of rules) noun = noun.replace(new RegExp(`(^|\\s)${r.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`, 'i'), '$1');
+  noun = noun.replace(/^\s*urban deco\s+/i, '').replace(/\s+/g, ' ').trim() || product.productType || '';
+  const rest = parts.slice(1).map(p => N.swapText(p, rules));
+  const leadAt = rest.findIndex(p => !/available|legs?\b|sizes?\b/i.test(p) && (MATERIALS.test(p) || colourWords(p).size));
+  const lead = leadAt >= 0 ? rest.splice(leadAt, 1)[0] : '';
+  const option = re => (product.options || []).filter(o => re.test(o.name)).flatMap(o => o.values).filter(v => !/default/i.test(v));
+  const mf = key => (product.metafields || []).find(m => m.namespace === 'custom' && m.key === key)?.value || '';
+  return {
+    name: main.to, pack: pack ? `${pack.trim()} ` : '', noun, lead, features: rest,
+    material: mf('material'), colours: option(/colou?r|finish|shade/i), sizes: option(/size/i),
+    body: N.swapHtml(product.descriptionHtml, rules),
+  };
+}
+
+function metafieldChanges(metafields, rules) {
+  const changes = [], manual = [];
+  for (const m of metafields || []) {
+    if (m.namespace === 'ud_brand_import' || !N.mentions(m.value, rules).length) continue;
+    // rich text is JSON: swap only the "value" strings so links are not touched
+    if (m.type === 'rich_text_field') {
+      const value = JSON.stringify(JSON.parse(m.value), (k, v) => (k === 'value' && typeof v === 'string' ? N.swapText(v, rules) : v));
+      if (value !== JSON.stringify(JSON.parse(m.value))) changes.push({ ...m, before: m.value, value });
+    } else if (TEXT_TYPES.has(m.type)) changes.push({ ...m, before: m.value, value: N.swapText(m.value, rules) });
+    else manual.push(`Metafield ${m.namespace}.${m.key} (${m.type}) mentions the old name`);
+  }
+  return { changes, manual };
+}
+
+/** Everything that would change on a product, or null when no rule applies */
+async function planProduct(product, book, writer) {
+  const rules = N.rulesFor(product, book);
+  if (!rules.length) return null;
+  const written = await writer.write(factsFrom(product, rules));
+  const mf = metafieldChanges(product.metafields, rules);
+  const after = {
+    title: written.title, handle: N.swapHandle(product.handle, rules), descriptionHtml: written.descriptionHtml,
+    seo: { title: written.seoTitle, description: written.seoDescription },
+  };
+  const media = (product.media || []).filter(m => N.mentions(m.alt, rules).length).map(m => ({ id: m.id, before: m.alt, alt: N.swapText(m.alt, rules) }));
+  const manual = [...mf.manual];
+  for (const o of product.options || []) if (o.values.some(v => N.mentions(v, rules).length)) manual.push(`Option "${o.name}" has a value with the old name`);
+  return {
+    rules: rules.map(r => ({ from: r.from, to: r.to })), writer: writer.id, after, metafields: mf.changes, media, manual,
+    problems: problemsIn(after, rules),
+  };
+}
+
+/** Old name left anywhere, or new name missing → not safe to apply */
+function problemsIn(after, rules) {
+  const text = [after.title, after.handle, after.descriptionHtml.replace(/<[^>]*>/g, ' '), after.seo?.title, after.seo?.description].join(' \n ');
+  const out = N.mentions(text, rules).map(n => `"${n}" is still there`);
+  if (!N.has(after.title, rules[0].to)) out.push(`The title does not contain "${rules[0].to}"`);
+  return out;
+}
+
+/** Collections are renamed by range rules only. collection: { title, handle, descriptionHtml, seo, rules: [{column, condition}] } */
+function planCollection(c, book) {
+  const rules = book.filter(r => r.type === 'range' && N.has(c.title, r.from)).sort((a, b) => b.from.length - a.from.length);
+  const titleRules = (c.rules || []).filter(r => r.column === 'TITLE' && N.mentions(r.condition, book).length);
+  if (!rules.length && !titleRules.length) return null;
+  const manual = titleRules.map(r => `Collection rule "title ${String(r.relation || '').toLowerCase().replace(/_/g, ' ')} ${r.condition}" uses the old name: change it in Shopify, or products drop out after renaming`);
+  if (!rules.length) return { after: null, manual, rules: [] };
+  const title = N.swapText(c.title, rules);
+  return {
+    rules: rules.map(r => ({ from: r.from, to: r.to })), manual,
+    after: {
+      title, handle: N.swapHandle(c.handle, rules), descriptionHtml: N.swapHtml(c.descriptionHtml, rules),
+      seo: {
+        title: c.seo?.title ? N.swapText(c.seo.title, rules) : `${title} Furniture Collection`,
+        description: c.seo?.description ? N.swapText(c.seo.description, rules) : `Shop the ${title} furniture collection. Matching pieces, ordered online.`,
+      },
+    },
+  };
+}
+
+module.exports = { factsFrom, planProduct, planCollection, metafieldChanges, problemsIn };

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SEO Renaming</title>
+<style>
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0f1117; color: #e2e8f0; font-size: 14px; line-height: 1.5; margin: 0; padding: 24px 16px 80px; }
+  main { max-width: 1300px; margin: 0 auto; }
+  a { color: #818cf8; }
+  section { background: #1a1d27; border: 1px solid #2e3248; border-radius: 10px; padding: 20px; margin-bottom: 18px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  .muted { color: #94a3b8; }
+  button { border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; color: #fff; background: #6366f1; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2e3248; vertical-align: top; }
+  input[type=text], textarea { width: 100%; box-sizing: border-box; background: #222636; color: #e2e8f0; border: 1px solid #2e3248; border-radius: 6px; padding: 6px; font: inherit; }
+  .warn { color: #f59e0b; } .bad { color: #ef4444; }
+  .wrap { max-height: 640px; overflow: auto; }
+  #log { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Back to Urban Deco tool</a></p>
+  <h1>SEO renaming</h1>
+
+  <section>
+    <h2>1. Name list</h2>
+    <p class="muted">Excel or CSV with columns: <b>Old name</b>, <b>New name</b>. Optional: <b>Type</b> (Range or Model), <b>Brand</b>, <b>Category</b>. Uploading replaces the saved list. New imports from CFS use it automatically.</p>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv"> <button id="btnUpload">Upload</button>
+    <div id="book"></div>
+  </section>
+
+  <section>
+    <h2>2. Preview</h2>
+    <p class="muted">Reads the store and changes nothing. Run it again any time to find old names that have come back.</p>
+    <button id="btnScan">Find old names</button> <span id="status" class="muted"></span>
+    <div id="notes"></div>
+    <div class="wrap"><table id="table"></table></div>
+  </section>
+
+  <section>
+    <h2>3. Apply</h2>
+    <p class="muted">URLs change and the old ones redirect. Theme text, menus and words inside pictures are not changed: fix those by hand.</p>
+    <label><input type="checkbox" id="dry" checked> Dry run (nothing changes)</label>
+    <button id="btnApply" disabled>Apply ticked</button>
+    <p>Undo a run from its downloaded file: <input type="file" id="undoFile" accept=".json"> <button id="btnUndo">Undo</button></p>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let data = null;
+
+async function stream(url, body, onEvent) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', last = null;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      if (chunk.startsWith('data: ')) { last = JSON.parse(chunk.slice(6)); onEvent(last); }
+    }
+  }
+  if (!last || last.type === 'error') throw new Error(last?.message || 'Lost the connection');
+  return last;
+}
+const log = t => { $('log').textContent += t + '\n'; };
+const showBook = rules => { $('book').innerHTML = rules.length ? `<p>${rules.map(r => `${esc(r.from)} → <b>${esc(r.to)}</b> <span class="muted">(${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''})</span>`).join('<br>')}</p>` : '<p class="muted">No names saved yet.</p>'; };
+
+fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j.rules)));
+
+$('btnUpload').onclick = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  const form = new FormData(); form.append('file', f);
+  const j = await (await fetch('/api/rename/book', { method: 'POST', body: form })).json();
+  if (j.error) $('book').innerHTML = `<p class="bad">${esc(j.error).replace(/\n/g, '<br>')}</p>`; else showBook(j.rules);
+};
+
+$('btnScan').onclick = async () => {
+  $('btnScan').disabled = true; $('btnApply').disabled = true;
+  try {
+    data = await stream('/api/rename/scan', {}, e => { if (e.type === 'status') $('status').textContent = e.message; });
+    $('status').textContent = `${data.products.length} product(s) and ${data.collections.length} collection(s) use an old name (${data.productsRead} products read).`;
+    render();
+  } catch (e) { $('status').textContent = e.message; }
+  $('btnScan').disabled = false;
+};
+
+const notes = x => [...(x.problems || []).map(p => `<div class="bad">${esc(p)}</div>`), ...(x.manual || []).map(m => `<div class="warn">${esc(m)}</div>`)].join('');
+function render() {
+  $('notes').innerHTML = data.menus.map(m => `<div class="warn">Menu "${esc(m.menu)}": "${esc(m.item)}" — change by hand</div>`).join('');
+  const cols = data.collections.map((c, i) => `<tr><td>${c.after ? `<input type="checkbox" data-col="${i}" checked>` : ''}</td><td><b>Collection</b> ${esc(c.before.title)}<br><span class="muted">/${esc(c.before.handle)}</span></td>
+    <td>${c.after ? `${esc(c.after.title)}<br><span class="muted">/${esc(c.after.handle)}</span>` : ''}${notes(c)}</td></tr>`);
+  const prods = data.products.map((p, i) => `<tr><td><input type="checkbox" data-prod="${i}" ${p.problems.length ? '' : 'checked'}></td>
+    <td>${esc(p.before.title)}<br><span class="muted">/${esc(p.before.handle)}</span></td>
+    <td><input type="text" data-f="title" data-i="${i}" value="${esc(p.after.title)}"><span class="muted">/${esc(p.after.handle)}</span>
+      <input type="text" data-f="seoTitle" data-i="${i}" value="${esc(p.after.seo.title)}" title="SEO title">
+      <textarea data-f="seoDescription" data-i="${i}" rows="2" title="SEO description">${esc(p.after.seo.description)}</textarea>
+      <details><summary>Description</summary><div>${esc(p.after.descriptionHtml)}</div></details>${notes(p)}</td></tr>`);
+  $('table').innerHTML = `<tr><th><input type="checkbox" id="all" checked></th><th>Now</th><th>New (edit before applying)</th></tr>${cols.join('')}${prods.join('')}`;
+  $('all').onchange = e => document.querySelectorAll('[data-prod],[data-col]').forEach(c => { c.checked = e.target.checked; });
+  $('btnApply').disabled = !(cols.length || prods.length);
+}
+
+$('btnApply').onclick = async () => {
+  const dryRun = $('dry').checked;
+  const products = [...document.querySelectorAll('[data-prod]:checked')].map(c => {
+    const i = c.dataset.prod, p = data.products[i];
+    const edits = {};
+    document.querySelectorAll(`[data-i="${i}"]`).forEach(f => { edits[f.dataset.f] = f.value; });
+    return { id: p.id, updatedAt: p.updatedAt, edits };
+  });
+  const collections = [...document.querySelectorAll('[data-col]:checked')].map(c => ({ id: data.collections[c.dataset.col].id }));
+  if (!dryRun && !confirm(`Rename ${products.length} product(s) and ${collections.length} collection(s) in the live store?`)) return;
+  $('btnApply').disabled = true; $('log').textContent = '';
+  const entries = [];
+  try {
+    await stream('/api/rename/apply', { products, collections, dryRun }, e => {
+      if (e.type === 'undo-entry') entries.push(e.entry);
+      if (e.type === 'progress') log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`);
+    });
+    log(dryRun ? 'Dry run finished. Nothing was changed.' : 'Finished.');
+  } catch (e) { log(e.message); }
+  if (entries.length) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ entries })], { type: 'application/json' }));
+    a.download = `rename-undo-${Date.now()}.json`; a.click();
+  }
+  $('btnApply').disabled = false;
+};
+
+$('btnUndo').onclick = async () => {
+  const f = $('undoFile').files[0]; if (!f) return;
+  if (!confirm('Put back the old names from this file?')) return;
+  $('log').textContent = '';
+  try {
+    await stream('/api/rename/undo', JSON.parse(await f.text()), e => { if (e.type === 'progress') log(`${e.done}/${e.total} ${e.row.status}: ${e.row.message}`); });
+    log('Undo finished.');
+  } catch (e) { log(e.message); }
+};
+</script>
+</body>
+</html>

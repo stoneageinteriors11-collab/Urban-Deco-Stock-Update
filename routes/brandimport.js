@@ -37,6 +37,9 @@ const { parse: parseCsv } = require('csv-parse/sync');
 require('dotenv').config();
 
 const B = require('../utils/brandImport');
+const nameStore = require('../utils/rename/store');
+const { renameInput, renameCollections } = require('../utils/rename/forImport');
+const { getWriter } = require('../utils/rename/writers');
 const brands = require('../utils/brands');
 const brandStore = require('../utils/brandStore');
 const { createGql, logRunError } = require('../utils/shopifyGql');
@@ -534,6 +537,8 @@ async function buildPlan(s, client, send = () => {}) {
     rangeOwners.set(B.normTitle(c.title), new Set(d.collection.products.nodes.map(n => n.vendor)));
   }
   const collections = rangeOwners.size ? B.planCollections(planProducts, { vendor: s.brand.vendor, code: s.brand.code, store, rangeOwners, names: s.colNames }) : draftCols;
+  s.nameBook = (await nameStore.loadBook(gql, client)).rules;   // SEO renaming: new collections get the new range name
+  renameCollections(collections, B.productVendor(s.brand), s.nameBook);
   for (const c of collections) if (s.createdCollections[c.key]) { c.status = 'created'; c.createdId = s.createdCollections[c.key]; }
   attachRangeImages({ ...s, plan: { collections } });
   const ctx = { defs, stock, fixes, exists, collections, store, storeTags };
@@ -963,6 +968,8 @@ function manualCollectionIds(s, p) {
   return { ids, notYet };
 }
 
+const renamed = (s, input) => renameInput(input, { vendor: input.vendor }, s.nameBook || [], getWriter());
+
 router.post('/create', async (req, res) => {
   const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';
   const skipWhiteBg = req.body?.skipWhiteBg === true, skipNonSquare = req.body?.skipNonSquare === true;
@@ -1026,8 +1033,9 @@ router.post('/create', async (req, res) => {
           line.excluded = (pl.groups || []).flatMap(g => g.excluded.map(x => ({ url: x.url, reason: x.reason })));
           line.photoSource = photo.fromExport.length ? `photos from export file for CFS product(s) ${photo.fromExport.join(', ')}` : photo.feedSource;
           if (!pl.ok || !photos.length) throw Object.assign(new Error(`No usable photos: ${(pl.errors || []).join(' | ') || 'none found'} — product would be skipped`), { skip: true });
-          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
-            title: s.titles[h], vendor: B.productVendor(s.brand), barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
+          const input = await renamed(s, B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
+            title: s.titles[h], vendor: B.productVendor(s.brand), barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' }));
+          line.title = input.title;
           line.preview = { status: input.status, productType: input.productType, category: category?.name, tags: input.tags, options: input.productOptions,
             variants: input.variants.map(v => ({ sku: v.sku, options: v.optionValues.map(o => o.name).join(' / '), price: v.price, barcode: v.barcode || v.barcodes?.[0]?.value || '',
               quantity: v.inventoryQuantities?.[0]?.quantity ?? null, metafields: v.metafields.map(m => `${m.key}=${m.value}`).join('; ') })),
@@ -1049,8 +1057,12 @@ router.post('/create', async (req, res) => {
           }
           // 2. productSet (DRAFT, no photos)
           const record = { runId: run.id, at: new Date().toISOString(), source: s.source, brandId: s.brand.id, checked: false };
-          const input = B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
-            title: s.titles[h], vendor: B.productVendor(s.brand), record, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' });
+          const input = await renamed(s, B.productSetInput(p, { fix, category, metafields: mf.metafields, stock, locationId: location.id, currency, collections: cols.ids, storeTags: s.plan.storeTags,
+            title: s.titles[h], vendor: B.productVendor(s.brand), record, barcodesField: apiVersion() >= '2026-10' ? 'barcodes' : 'barcode' }));
+          line.title = input.title;
+          if (input.handle !== h && (await existing(client, { handles: [input.handle], skus: [] })).handles.has(input.handle)) {
+            throw Object.assign(new Error(`The new URL /${input.handle} is already used in the store — not created`), { skip: true, holders: [input.handle] });
+          }
           const d = await gql(client, M_PRODUCT_SET, { input });
           errs(d.productSet, 'Creating the product');
           const product = d.productSet.product;
