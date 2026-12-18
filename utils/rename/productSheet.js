@@ -44,4 +44,14 @@ function parseProductSheet(rows) {
   return { products, rules: [...rules.values()], problems: [...problems, ...N.checkRules([...rules.values()])] };
 }
 
-module.exports = { isProductSheet, parseProductSheet, changedRuns };
+/** What an upload adds to the saved list: entries that are new, changed, or already there */
+function compare(old, sheet) {
+  const out = { total: 0, added: 0, changed: 0, same: 0 };
+  const count = (before, now) => { out.total++; out[before === undefined ? 'added' : before === now ? 'same' : 'changed']++; };
+  const rows = Object.entries(sheet.products);
+  if (rows.length) for (const [id, row] of rows) count(old.products?.[id] && JSON.stringify(old.products[id]), JSON.stringify(row));
+  else for (const r of sheet.rules) count((old.rules || []).find(o => N.norm(o.from) === N.norm(r.from) && N.norm(o.vendor) === N.norm(r.vendor))?.to, r.to);
+  return { ...out, unit: rows.length ? 'product' : 'name' };
+}
+
+module.exports = { isProductSheet, parseProductSheet, changedRuns, compare };

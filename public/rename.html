@@ -31,6 +31,8 @@
   label.chk { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; font-size: 13px; }
   .options { display: grid; gap: 6px; margin-top: 12px; justify-items: start; }
   .box { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 14px; }
+  #uploadStatus { white-space: pre-line; margin-top: 10px; font-size: 13px; } #uploadStatus:empty { display: none; }
+  .ok { color: var(--success); }
   .box:empty, #notes:empty, .log:empty { display: none; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
   .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 2px 10px; font-size: 12px; }
@@ -73,6 +75,7 @@
       <input type="file" id="file" accept=".xlsx,.xls,.csv">
       <button class="btn" id="btnUpload">Upload</button>
     </div>
+    <div id="uploadStatus" role="status"></div>
     <div class="options">
       <label class="chk"><input type="checkbox" id="useSheet"> Use the sheet's own titles and descriptions (unticked: templates write them)</label>
       <label class="chk"><input type="checkbox" id="replace"> Replace the saved list instead of adding to it</label>
@@ -139,11 +142,25 @@ const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked 
 
 fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
 
+const uploadSay = (text, cls) => { $('uploadStatus').className = cls; $('uploadStatus').textContent = text; };
+$('file').onchange = () => uploadSay('', '');
+
 $('btnUpload').onclick = async () => {
-  const f = $('file').files[0]; if (!f) return;
+  const f = $('file').files[0];
+  if (!f) return uploadSay('Choose a file first.', 'warn');
   const form = new FormData(); form.append('useSheetText', $('useSheet').checked); form.append('replace', $('replace').checked); form.append('file', f);
-  const j = await (await fetch('/api/rename/book', { method: 'POST', body: form })).json();
-  if (j.error) $('book').innerHTML = `<p class="bad">${esc(j.error).replace(/\n/g, '<br>')}</p>`; else showBook(j);
+  $('btnUpload').disabled = true; $('btnUpload').textContent = 'Uploading…'; uploadSay(`Reading ${f.name}…`, 'muted');
+  try {
+    const res = await fetch('/api/rename/book', { method: 'POST', body: form });
+    const j = await res.json().catch(() => ({ error: `The server answered ${res.status}. Restart the app and try again.` }));
+    if (j.error) throw new Error(j.error);
+    showBook(j);
+    const u = j.upload, at = new Date().toLocaleTimeString();
+    if (!u) uploadSay(`✓ ${f.name} uploaded at ${at}.`, 'ok');
+    else if (u.same === u.total) uploadSay(`✓ ${f.name} was already loaded: all ${u.total} ${u.unit}(s) are in the saved list. (${at})`, 'ok');
+    else uploadSay(`✓ ${f.name} loaded at ${at}: ${u.added} new, ${u.changed} updated, ${u.same} already there (${u.unit}s). Next: step 2, Show what will change.`, 'ok');
+  } catch (e) { uploadSay(`Upload failed: ${e.message}`, 'bad'); }
+  $('btnUpload').disabled = false; $('btnUpload').textContent = 'Upload';
 };
 
 $('btnScan').onclick = async () => {

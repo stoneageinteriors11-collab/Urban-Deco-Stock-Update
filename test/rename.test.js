@@ -123,6 +123,12 @@ const milan = () => ({
   assert.deepStrictEqual([seen.found, seen.inFile, seen.missing.map(m => m.id)], [1, 2, ['2']]);
   assert(!asked.includes('query p'), 'whole store not read');
 
+  // upload message: first time everything is new, the same file again is "already loaded"
+  const empty = { rules: [], products: {} };
+  assert.deepStrictEqual(P.compare(empty, sheet), { total: 2, added: 2, changed: 0, same: 0, unit: 'product' });
+  assert.strictEqual(P.compare(sheet, sheet).same, 2);
+  assert.strictEqual(P.compare({ rules, products: {} }, { rules: [{ ...rules[0], to: 'Nice' }], products: {} }).changed, 1);
+
   // the saved list is split into parts and read back whole
   const meta = {};
   const shopGql = async (c, q, v) => {

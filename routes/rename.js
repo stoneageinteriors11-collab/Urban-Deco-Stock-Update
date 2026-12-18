@@ -50,7 +50,8 @@ router.post('/book', upload.single('file'), async (req, res) => {
     if (clashes.length) return res.status(400).json({ error: `Clashes with the saved list:\n${clashes.join('\n')}` });
     const book = { rules, products: { ...old.products, ...sheet.products }, useSheetText: req.body?.useSheetText === 'true' };
     await store.saveBook(S.gql, client, book);
-    res.json(summary(book));
+    // tell staff what this file changed: a second upload of the same file says so
+    res.json({ ...summary(book), upload: P.compare(old, sheet) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
