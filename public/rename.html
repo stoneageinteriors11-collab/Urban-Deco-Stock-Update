@@ -5,53 +5,97 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SEO Renaming</title>
 <style>
-  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0f1117; color: #e2e8f0; font-size: 14px; line-height: 1.5; margin: 0; padding: 24px 16px 80px; }
-  main { max-width: 1300px; margin: 0 auto; }
-  a { color: #818cf8; }
-  section { background: #1a1d27; border: 1px solid #2e3248; border-radius: 10px; padding: 20px; margin-bottom: 18px; }
-  h2 { font-size: 15px; margin: 0 0 10px; }
-  .muted { color: #94a3b8; }
-  button { border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; color: #fff; background: #6366f1; cursor: pointer; }
-  button:disabled { opacity: .45; cursor: not-allowed; }
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #222636; --border: #2e3248;
+    --accent: #6366f1; --accent-hover: #818cf8; --danger: #ef4444; --success: #22c55e;
+    --warning: #f59e0b; --info: #38bdf8; --text: #e2e8f0; --text-muted: #94a3b8; --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; padding: 24px 16px 80px; }
+  .container { max-width: 1300px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; flex-wrap: wrap; }
+  header .logo { width: 42px; height: 42px; background: var(--accent); border-radius: 10px; display: grid; place-items: center; font-size: 22px; }
+  header h1 { font-size: 20px; } header p { font-size: 13px; color: var(--text-muted); }
+  header a { margin-left: auto; color: var(--accent-hover); text-decoration: none; font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
+  .step { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 12px; }
+  .help { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .btn { border: none; border-radius: 8px; padding: 9px 16px; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; color: #fff; background: var(--accent); }
+  .btn:hover:not(:disabled) { background: var(--accent-hover); } .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  input[type=file] { background: var(--surface2); border: 1px dashed var(--border); border-radius: 8px; padding: 6px; color: var(--text-muted); font-size: 13px; min-width: 300px; }
+  input[type=file]::file-selector-button { border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; margin-right: 10px; background: var(--surface); color: var(--text); font-weight: 600; cursor: pointer; }
+  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
+  label.chk { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; font-size: 13px; }
+  .options { display: grid; gap: 6px; margin-top: 12px; justify-items: start; }
+  .box { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 14px; }
+  .box:empty, #notes:empty, #log:empty { display: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
+  .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 2px 10px; font-size: 12px; }
+  .muted { color: var(--text-muted); } .warn { color: var(--warning); } .bad { color: var(--danger); }
+  .wrap { max-height: 640px; overflow: auto; margin-top: 12px; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2e3248; vertical-align: top; }
-  input[type=text], textarea { width: 100%; box-sizing: border-box; background: #222636; color: #e2e8f0; border: 1px solid #2e3248; border-radius: 6px; padding: 6px; font: inherit; }
-  .warn { color: #f59e0b; } .bad { color: #ef4444; }
-  .wrap { max-height: 640px; overflow: auto; }
-  #log { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
+  td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td:nth-child(2) { width: 34%; }
+  input[type=text], textarea { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; margin-bottom: 4px; }
+  input[type=text]:focus, textarea:focus { outline: 1px solid var(--accent); }
+  .divider { border-top: 1px solid var(--border); margin: 18px 0 14px; }
+  #notes { margin-top: 10px; font-size: 13px; }
+  #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; max-height: 320px; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
 </style>
 </head>
 <body>
-<main>
-  <p><a href="/">← Back to Urban Deco tool</a></p>
-  <h1>SEO renaming</h1>
+<div class="container">
+  <header>
+    <div class="logo">✏️</div>
+    <div>
+      <h1>SEO renaming</h1>
+      <p>Renames products and collections from the team's list, with a preview, dry run and Undo</p>
+    </div>
+    <a href="/">← Back to Urban Deco tool</a>
+  </header>
 
-  <section>
-    <h2>1. Name list</h2>
-    <p class="muted">The team's product sheet (<b>Product Id</b>, <b>Product Name</b>, <b>Shopify Name</b>, <b>Shopify Name vShortDesc</b>), or a short list with <b>Old name</b> and <b>New name</b>. Each upload adds to the saved list. New imports from CFS use it automatically.</p>
-    <input type="file" id="file" accept=".xlsx,.xls,.csv"> <button id="btnUpload">Upload</button>
-    <p><label><input type="checkbox" id="useSheet"> Use the sheet's own titles and descriptions (unticked: templates write them)</label><br>
-    <label><input type="checkbox" id="replace"> Replace the saved list instead of adding to it</label></p>
-    <div id="book"></div>
-  </section>
+  <div class="card">
+    <div class="card-title"><span class="step">1</span> Name list</div>
+    <p class="help">Upload the team's product sheet (<b>Product Id</b>, <b>Product Name</b>, <b>Shopify Name</b>, <b>Shopify Name vShortDesc</b>), or a short list with <b>Old name</b> and <b>New name</b>. Each upload adds to the saved list, and new imports from CFS use it automatically.</p>
+    <div class="row">
+      <input type="file" id="file" accept=".xlsx,.xls,.csv">
+      <button class="btn" id="btnUpload">Upload</button>
+    </div>
+    <div class="options">
+      <label class="chk"><input type="checkbox" id="useSheet"> Use the sheet's own titles and descriptions (unticked: templates write them)</label>
+      <label class="chk"><input type="checkbox" id="replace"> Replace the saved list instead of adding to it</label>
+    </div>
+    <div class="box" id="book"></div>
+  </div>
 
-  <section>
-    <h2>2. Preview</h2>
-    <p class="muted">Reads the store and changes nothing. Run it again any time to find old names that have come back.</p>
-    <button id="btnScan">Find old names</button> <span id="status" class="muted"></span>
+  <div class="card">
+    <div class="card-title"><span class="step">2</span> Preview</div>
+    <p class="help">Reads the store and changes nothing. Run it again any time to find old names that have come back.</p>
+    <div class="row"><button class="btn" id="btnScan">Find old names</button> <span id="status" class="muted"></span></div>
     <div id="notes"></div>
     <div class="wrap"><table id="table"></table></div>
-  </section>
+  </div>
 
-  <section>
-    <h2>3. Apply</h2>
-    <p class="muted">URLs change and the old ones redirect. Theme text, menus and words inside pictures are not changed: fix those by hand.</p>
-    <label><input type="checkbox" id="dry" checked> Dry run (nothing changes)</label>
-    <button id="btnApply" disabled>Apply ticked</button>
-    <p>Undo a run from its downloaded file: <input type="file" id="undoFile" accept=".json"> <button id="btnUndo">Undo</button></p>
+  <div class="card">
+    <div class="card-title"><span class="step">3</span> Apply</div>
+    <p class="help">URLs change and the old ones redirect. Theme text, menus and words inside pictures are not changed: fix those by hand.</p>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="dry" checked> Dry run (nothing changes)</label>
+      <button class="btn" id="btnApply" disabled>Apply ticked</button>
+    </div>
+    <div class="divider"></div>
+    <p class="help">Undo a run with the file that downloaded when you applied it.</p>
+    <div class="row">
+      <input type="file" id="undoFile" accept=".json">
+      <button class="btn secondary" id="btnUndo">↩ Undo</button>
+    </div>
     <div id="log"></div>
-  </section>
-</main>
+  </div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -73,7 +117,7 @@ async function stream(url, body, onEvent) {
   return last;
 }
 const log = t => { $('log').textContent += t + '\n'; };
-const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<p>${products} product(s) listed · titles from ${useSheetText ? 'the sheet' : 'templates'}</p><p>${rules.map(r => `${esc(r.from)} → <b>${esc(r.to)}</b> <span class="muted">(${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''})</span>`).join('<br>')}</p>` : '<p class="muted">No names saved yet.</p>'; };
+const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<b>Saved list:</b> ${products} product(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map(r => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
 
 fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
 
