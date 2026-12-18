@@ -26,7 +26,7 @@ const DIR = path.join(__dirname, '../uploads/rename-undo');
 const runFile = id => (/^rename-\d{14}$/.test(String(id)) ? path.join(DIR, `${id}.json`) : null);
 let busy = false;   // one apply / undo at a time
 
-const summary = b => ({ rules: b.rules, products: Object.keys(b.products || {}).length, useSheetText: !!b.useSheetText });
+const summary = b => ({ rules: b.names || b.rules, products: Object.keys(b.products || {}).length, useSheetText: !!b.useSheetText });
 
 router.get('/book', async (req, res) => {
   try { res.json({ ...summary(await store.loadBook(S.gql, S.graphqlClient())), writer: getWriter().id }); }
@@ -43,15 +43,28 @@ router.post('/book', upload.single('file'), async (req, res) => {
     if (!sheet.rules.length && !Object.keys(sheet.products).length) throw new Error('The sheet has no names');
     const client = S.graphqlClient();
     // sheets arrive one range at a time, so they add to the list unless "replace" is ticked
-    const old = req.body?.replace === 'true' ? { rules: [], products: {} } : await store.loadBook(S.gql, client);
+    const old = req.body?.replace === 'true' ? { names: [], rules: [], products: {} } : await store.loadBook(S.gql, client);
     const key = r => `${N.norm(r.vendor)}|${N.norm(r.from)}|${N.norm(r.productType)}`;
-    const rules = [...new Map([...old.rules, ...sheet.rules].map(r => [key(r), r])).values()];
+    const byKey = new Map(old.names.map(r => [key(r), r]));
+    for (const r of sheet.rules) byKey.set(key(r), byKey.has(key(r)) ? N.carry(byKey.get(key(r)), r) : r);
+    const rules = [...byKey.values()];
     const clashes = N.checkRules(rules);
     if (clashes.length) return res.status(400).json({ error: `Clashes with the saved list:\n${clashes.join('\n')}` });
     const book = { rules, products: { ...old.products, ...sheet.products }, useSheetText: req.body?.useSheetText === 'true' };
     await store.saveBook(S.gql, client, book);
     // tell staff what this file changed: a second upload of the same file says so
     res.json({ ...summary(book), upload: P.compare(old, sheet) });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+// Edit or remove one saved name. Only the list changes here; step 2 and 3 change the store.
+router.post('/book/name', async (req, res) => {
+  try {
+    const client = S.graphqlClient();
+    const old = await store.loadBook(S.gql, client);
+    const book = N.editBook({ rules: old.names, products: old.products, useSheetText: old.useSheetText }, req.body || {}, req.body?.to ?? null);
+    await store.saveBook(S.gql, client, book);
+    res.json(summary(book));
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 

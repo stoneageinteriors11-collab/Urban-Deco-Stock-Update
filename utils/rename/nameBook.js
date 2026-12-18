@@ -92,4 +92,33 @@ function swapHandle(handle, rules) {
 
 const mentions = (text, rules) => rules.filter(r => has(text, r.from)).map(r => r.from);
 
-module.exports = { parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };
+/** An edited name keeps its earlier new names (`was`): products already renamed to one of those follow the edit */
+const expand = names => names.flatMap(r => [r, ...(r.was || []).map(w => ({ ...r, from: w, was: undefined, renamed: true }))]);
+
+const sameEntry = (a, b) => norm(a.from) === norm(b.from) && norm(a.vendor) === norm(b.vendor) && norm(a.productType) === norm(b.productType);
+/** `next` replaces `old`: remember old.to if it is a different name */
+const carry = (old, next) => {
+  const was = [...(old.was || []), old.to].filter((w, i, all) => norm(w) !== norm(next.to) && norm(w) !== norm(next.from) && all.indexOf(w) === i);
+  return was.length ? { ...next, was } : next;
+};
+
+/** Change (to = the new name) or remove (to = null) one saved name. book: { rules: saved names, products } → new book */
+function editBook(book, id, to) {
+  const old = book.rules.find(r => sameEntry(r, id));
+  if (!old) throw new Error('That name is no longer in the list');
+  const next = to === null ? null : String(to).trim();
+  if (next === '') throw new Error('Type the new name');
+  const rules = book.rules.flatMap(r => (r !== old ? [r] : next === null ? [] : [carry(old, { ...old, to: next, was: undefined })]));
+  const problems = checkRules(rules);
+  if (problems.length) throw new Error(problems.join('; ').replace(/Row \d+ /g, ''));
+  const rule = [{ ...old, from: old.to, to: next === null ? old.from : next }];
+  const products = {};
+  for (const [cfsId, row] of Object.entries(book.products || {})) {
+    const out = { title: swapText(row.title, rule), description: swapText(row.description, rule) };
+    // a product with no name left to change leaves the list
+    if (next !== null || rules.some(r => has(out.title, r.to))) products[cfsId] = out;
+  }
+  return { ...book, rules, products };
+}
+
+module.exports = { expand, sameEntry, carry, editBook, parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };

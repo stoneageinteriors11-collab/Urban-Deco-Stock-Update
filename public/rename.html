@@ -35,7 +35,9 @@
   .ok { color: var(--success); }
   .box:empty, #notes:empty, .log:empty { display: none; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
-  .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 2px 10px; font-size: 12px; }
+  .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 3px 6px 3px 10px; font-size: 12px; }
+  .chip button { background: none; border: 0; color: var(--text-muted); font-size: 11px; cursor: pointer; padding: 0 4px; }
+  .chip button:hover { color: var(--accent-hover); }
   .muted { color: var(--text-muted); } .warn { color: var(--warning); } .bad { color: var(--danger); }
   .wrap { max-height: 720px; overflow: auto; margin-top: 12px; }
   .wrap:empty { display: none; }
@@ -140,7 +142,8 @@ async function stream(url, body, onEvent) {
 }
 const log = (t, id = 'log') => { $(id).textContent += t + '\n'; };
 const plain = html => new DOMParser().parseFromString(String(html || '').replace(/<\/(p|li)>/g, '$& '), 'text/html').body.textContent.trim();
-const showBook = ({ rules, products, useSheetText }) => { $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<b>Saved list:</b> ${products} product(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map(r => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
+let saved = [];
+const showBook = ({ rules, products, useSheetText }) => { saved = rules; $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<b>Saved list:</b> ${products} product(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map((r, i) => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b> <button data-edit="${i}" title="Change the new name">✎ Edit</button><button data-remove="${i}" title="Remove from the list">✕ Remove</button></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
 
 fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
 
@@ -163,6 +166,26 @@ $('btnUpload').onclick = async () => {
     else uploadSay(`✓ ${f.name} loaded at ${at}: ${u.added} new, ${u.changed} updated, ${u.same} already there (${u.unit}s). Next: step 2, Show what will change.`, 'ok');
   } catch (e) { uploadSay(`Upload failed: ${e.message}`, 'bad'); }
   $('btnUpload').disabled = false; $('btnUpload').textContent = 'Upload';
+};
+
+$('book').onclick = async ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  const r = saved[b.dataset.edit ?? b.dataset.remove];
+  let to = null;
+  if (b.dataset.edit !== undefined) {
+    to = prompt(`New name for "${r.from}" (now "${r.to}")`, r.to);
+    if (to === null || to.trim() === r.to) return;
+  } else if (!confirm(`Remove "${r.from} → ${r.to}" from the list? Products already renamed keep "${r.to}" (use Undo to bring the old name back).`)) return;
+  uploadSay('Saving…', 'muted');
+  try {
+    const res = await fetch('/api/rename/book/name', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: r.from, vendor: r.vendor, productType: r.productType, to }) });
+    const j = await res.json().catch(() => ({ error: `The server answered ${res.status}. Restart the app and try again.` }));
+    if (j.error) throw new Error(j.error);
+    showBook(j);
+    // an old preview would apply the old names
+    data = null; $('summary').innerHTML = $('notes').innerHTML = $('table').innerHTML = $('status').textContent = ''; $('btnApply').disabled = true;
+    uploadSay(to === null ? `✓ "${r.from}" removed from the list.` : `✓ "${r.from}" now becomes "${to.trim()}". Run step 2 to change products, including any already called "${r.to}".`, 'ok');
+  } catch (e) { uploadSay(e.message, 'bad'); }
 };
 
 $('btnScan').onclick = async () => {
@@ -214,7 +237,8 @@ function render() {
 let lastLog = '';
 const CSV_HEAD = ['Type', 'Result', 'Shopify ID', 'CFS ID', 'SKU', 'Admin link', 'Old URL', 'New URL', 'Old title', 'New title', 'Old SEO title', 'New SEO title',
   'Old SEO description', 'New SEO description', 'Old description', 'New description', 'Metafields before', 'Metafields after', 'Photo alt before', 'Photo alt after', 'Collection conditions before', 'Collection conditions after', 'To do by hand'];
-const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+// Excel turns a 14-digit ID into 1.5E+13 unless it is written as a text formula
+const cell = v => { const t = String(v ?? ''); if (/^\d{12,}$/.test(t)) return `"=""${t}"""`; return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
 function logCsv(run) {
   const rows = run.map(({ kind, x, edits, result }) => {
     const num = x.id.split('/').pop(), after = x.after || {};

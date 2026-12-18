@@ -154,6 +154,24 @@ const milan = () => ({
   any = true;
   assert.strictEqual((await preview()).ruleChanges[0].mode, 'add');
 
+  // after a live rename the same product is not rewritten a second time
+  const renamed = { ...table, tags: ['Urban Deco Milan'], title: own.after.title, handle: own.after.handle, descriptionHtml: own.after.descriptionHtml, seo: own.after.seo };
+  assert.strictEqual(await planProduct(renamed, { ...sheet, useSheetText: false }, writer), null);
+
+  // edit a saved name: future imports use it, products already renamed follow, and nothing is rewritten twice
+  const edited = N.editBook({ rules: sheet.rules, products: sheet.products }, sheet.rules[0], 'Nice');
+  assert.deepStrictEqual([edited.rules[0].to, edited.rules[0].was], ['Nice', ['Rio']]);
+  assert(edited.products[1].title.startsWith('Nice '));
+  const after = await planProduct(renamed, { rules: N.expand(edited.rules), products: edited.products }, writer);
+  assert.strictEqual(after.after.title, own.after.title.replace('Rio', 'Nice'));
+  assert.strictEqual(after.after.handle, own.after.handle.replace('rio', 'nice'));
+  assert.deepStrictEqual(after.problems, []);
+  assert.throws(() => N.editBook({ rules: sheet.rules, products: {} }, sheet.rules[0], 'Combe'), /both become/);
+  // remove: the name and its effect on listed products go
+  const gone = N.editBook({ rules: sheet.rules, products: sheet.products }, sheet.rules[0], null);
+  assert.deepStrictEqual([gone.rules.map(r => r.from), Object.keys(gone.products)], [['Cadiz'], ['2']]);
+  assert(gone.products[2].title.startsWith('Milan ') && gone.products[2].title.includes('Combe'));
+
   // upload message: first time everything is new, the same file again is "already loaded"
   const empty = { rules: [], products: {} };
   assert.deepStrictEqual(P.compare(empty, sheet), { total: 2, added: 2, changed: 0, same: 0, unit: 'product' });

@@ -74,7 +74,13 @@ async function planProduct(product, book, writer) {
   const unread = row && !rules.length && !book.rules.some(r => N.has(product.title, r.to));
   const sheet = row && product.title !== row.title && (book.useSheetText || unread) ? fromSheet(row) : null;
   if (!rules.length && !sheet) return null;
-  const written = sheet || await writer.write(factsFrom(product, rules));
+  // Already renamed once (the title carries a new name), or only an edited name is left: swap words, never rewrite again
+  const inTitle = rules.filter(r => N.has(product.title, r.from));
+  const swapOnly = !sheet && (inTitle.length ? inTitle.every(r => r.renamed) : rules.some(r => N.has(product.title, r.to)));
+  const written = sheet || (swapOnly ? {
+    title: N.swapText(product.title, rules), descriptionHtml: null,
+    seoTitle: N.swapText(product.seo?.title || '', rules), seoDescription: N.swapText(product.seo?.description || '', rules),
+  } : await writer.write(factsFrom(product, rules)));
   if (written.descriptionHtml === null) written.descriptionHtml = N.swapHtml(product.descriptionHtml, rules);
   const mf = metafieldChanges(product.metafields, rules);
   const after = {
@@ -84,17 +90,19 @@ async function planProduct(product, book, writer) {
   const media = (product.media || []).filter(m => N.mentions(m.alt, rules).length).map(m => ({ id: m.id, before: m.alt, alt: N.swapText(m.alt, rules) }));
   const manual = [...mf.manual];
   for (const o of product.options || []) if (o.values.some(v => N.mentions(v, rules).length)) manual.push(`Not renamed automatically: option "${o.name}" has a value with the old name (${o.values.filter(v => N.mentions(v, rules).length).join(', ')}). Rename it in Shopify.`);
+  if (swapOnly && !mf.changes.length && !media.length && after.title === product.title && after.handle === product.handle
+    && after.descriptionHtml === String(product.descriptionHtml ?? '') && after.seo.title === (product.seo?.title || '') && after.seo.description === (product.seo?.description || '')) return null;
   return {
     rules: rules.map(r => ({ from: r.from, to: r.to })), writer: sheet ? 'sheet' : writer.id, after, sheetTitle: row?.title || null, metafields: mf.changes, media, manual,
-    problems: problemsIn(after, rules),
+    problems: problemsIn(after, rules, product.title),
   };
 }
 
 /** Old name left anywhere, or new name missing → not safe to apply */
-function problemsIn(after, rules) {
+function problemsIn(after, rules, oldTitle) {
   const text = [after.title, after.handle, after.descriptionHtml.replace(/<[^>]*>/g, ' '), after.seo?.title, after.seo?.description].join(' \n ');
   const out = N.mentions(text, rules).map(n => `"${n}" is still there`);
-  if (rules.length && !rules.some(r => N.has(after.title, r.to))) out.push(`The title does not contain "${rules.map(r => r.to).join('" or "')}"`);
+  if (rules.some(r => N.has(oldTitle, r.from)) && !rules.some(r => N.has(after.title, r.to))) out.push(`The title does not contain "${rules.map(r => r.to).join('" or "')}"`);
   return out;
 }
 

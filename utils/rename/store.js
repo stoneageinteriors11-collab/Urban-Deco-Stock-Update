@@ -34,11 +34,13 @@ const productKey = i => `name_book_products_${i}`;
 
 async function loadBook(gql, client) {
   const d = await gql(client, Q_BOOK);
-  const book = { shopId: d.shop.id, rules: [], products: {}, useSheetText: false, parts: 0 };
+  const book = { shopId: d.shop.id, names: [], rules: [], products: {}, useSheetText: false, parts: 0 };
   if (!d.shop.metafield?.value) return book;
   const saved = JSON.parse(d.shop.metafield.value);   // unreadable = stop, never import with old names
-  if (Array.isArray(saved)) return { ...book, rules: saved.filter(r => r.from && r.to) };
-  Object.assign(book, { rules: (saved.rules || []).filter(r => r.from && r.to), useSheetText: !!saved.useSheetText, parts: saved.parts || 0 });
+  const names = (Array.isArray(saved) ? saved : saved.rules || []).filter(r => r.from && r.to);
+  Object.assign(book, { names, rules: N.expand(names) });   // names = what is saved; rules = also the edited-away names
+  if (Array.isArray(saved)) return book;
+  Object.assign(book, { useSheetText: !!saved.useSheetText, parts: saved.parts || 0 });
   for (let i = 0; i < book.parts; i++) {
     const p = await gql(client, `query { shop { part: metafield(namespace: "${NS}", key: "${productKey(i)}") { value } } }`);
     Object.assign(book.products, JSON.parse(p.shop.part.value));
@@ -211,7 +213,7 @@ async function applyProduct(gql, client, { id, edits = {}, updatedAt }, book, wr
   const after = { ...plan.after, title: edits.title?.trim() || plan.after.title,
     seo: { title: edits.seoTitle?.trim() || plan.after.seo.title, description: edits.seoDescription?.trim() || plan.after.seo.description } };
   const { problemsIn } = require('./plan');
-  const problems = problemsIn(after, N.rulesFor(p, book.rules));
+  const problems = problemsIn(after, N.rulesFor(p, book.rules), p.title);
   if (problems.length) return { status: 'error', message: `${problems.join('; ')} · ${p.title}` };
   if (after.handle !== p.handle && await handleTaken(gql, client, 'product', after.handle, p.id)) return { status: 'error', message: `The URL /${after.handle} is already used · ${p.title}` };
   const message = `${p.title} → ${after.title}`;
