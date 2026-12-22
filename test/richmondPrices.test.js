@@ -1,0 +1,40 @@
+// node test/richmondPrices.test.js
+const assert = require('assert');
+const R = require('../utils/richmondPrices');
+
+assert.deepStrictEqual(['£  2595', '£ 1,249.50', 975, '', null, 'POA'].map(R.parsePrice), [2595, 1249.5, 975, null, null, null]);
+assert.deepStrictEqual(R.config({}).missing, ['RICHMOND_TOKEN', 'RICHMOND_CUSTOMER_ID', 'RICHMOND_USER_ID']);
+
+// the feed: product code → SKU (a variant's own code → the variant SKU)
+const codeToSku = R.skuByCode([
+  { productId: 600727, productCode: '210238', variants: [] },
+  { productId: 5, productCode: '9', variants: [{ variantId: 77, productCode: '300' }] },
+]);
+assert.deepStrictEqual([...codeToSku], [['210238', 'UD-600727'], ['300', 'UD-5-77']]);
+
+(async () => {
+  // fetch: pages until total, both price modes; "£" text becomes a number
+  const calls = [];
+  const http = { get: async (url) => {
+    const u = new URL(url), customer = u.searchParams.get('showCustomerPrice') === 'true', page = Number(u.searchParams.get('page'));
+    calls.push([customer, page]);
+    assert.strictEqual(u.searchParams.get('pageSize'), '250');
+    const item = (code, list, net) => ({ code, name: `Item ${code}`, salesprice: `£  ${list}`, priceNet: customer ? net : null, eanCode: 1 });
+    return { status: 200, data: { total: 3, errors: [], data: page === 1 ? [item(210238, 975, 490), item(300, 100, 50)] : [item(404, 10, 5)] } };
+  } };
+  const richmond = await R.fetchRichmond({ token: 't', customerId: 'c', userId: 'u' }, () => {}, http);
+  assert.strictEqual(calls.length, 4);
+  assert.deepStrictEqual([...richmond.values()].map(r => [r.code, r.list, r.customer]), [['210238', 975, 490], ['300', 100, 50], ['404', 10, 5]]);
+  await assert.rejects(R.fetchRichmond({ token: 'x' }, () => {}, { get: async () => ({ status: 401, data: {} }) }), /expired/);
+
+  const shopify = new Map([
+    ['UD-600727', { id: 'v1', productId: 'p1', title: 'Osteria Table', status: 'ACTIVE', price: '975.00', compareAt: null }],
+    ['UD-5-77', { id: 'v2', productId: 'p2', title: 'Chair', status: 'ACTIVE', price: '120.00', compareAt: null }],
+    ['UD-9-9', { id: 'v3', productId: 'p3', title: 'Only here', status: 'ACTIVE', price: '5.00', compareAt: null }],
+  ]);
+  shopify.get('UD-600727').price = 975; shopify.get('UD-5-77').price = 120; shopify.get('UD-9-9').price = 5;
+  const { rows, summary } = R.compare(richmond, codeToSku, shopify);
+  assert.deepStrictEqual(rows.map(r => [r.code || r.sku, r.status, r.diff, r.ratio]), [['210238', 'Same', 0, 1], ['300', 'Different', 20, 1.2], ['404', 'Not in the CFS feed', null, null], ['UD-9-9', 'Not in Richmond list', null, null]]);
+  assert.deepStrictEqual([summary.richmond, summary.same, summary.different, summary.noFeed, summary.onlyShopify], [3, 1, 1, 1, 1]);
+  console.log('richmondPrices tests passed');
+})();

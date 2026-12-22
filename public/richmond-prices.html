@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Richmond prices</title>
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #222636; --border: #2e3248;
+    --accent: #6366f1; --accent-hover: #818cf8; --danger: #ef4444; --success: #22c55e;
+    --warning: #f59e0b; --info: #38bdf8; --text: #e2e8f0; --text-muted: #94a3b8; --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; padding: 24px 16px 80px; }
+  .container { max-width: 1300px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; flex-wrap: wrap; }
+  header .logo { width: 42px; height: 42px; background: var(--accent); border-radius: 10px; display: grid; place-items: center; font-size: 22px; }
+  header h1 { font-size: 20px; } header p { font-size: 13px; color: var(--text-muted); }
+  header a { margin-left: auto; color: var(--accent-hover); text-decoration: none; font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
+  .step { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 12px; }
+  .help { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .btn { border: none; border-radius: 8px; padding: 9px 16px; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; color: #fff; background: var(--accent); }
+  .btn:hover:not(:disabled) { background: var(--accent-hover); } .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  input[type=file] { background: var(--surface2); border: 1px dashed var(--border); border-radius: 8px; padding: 6px; color: var(--text-muted); font-size: 13px; min-width: 300px; }
+  input[type=file]::file-selector-button { border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; margin-right: 10px; background: var(--surface); color: var(--text); font-weight: 600; cursor: pointer; }
+  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
+  label.chk { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; font-size: 13px; }
+  .options { display: grid; gap: 6px; margin-top: 12px; justify-items: start; }
+  .box { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 14px; }
+  #uploadStatus { white-space: pre-line; margin-top: 10px; font-size: 13px; } #uploadStatus:empty { display: none; }
+  .ok { color: var(--success); }
+  .box:empty, #notes:empty, .log:empty { display: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
+  .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 3px 6px 3px 10px; font-size: 12px; }
+  .chip button { background: none; border: 0; color: var(--text-muted); font-size: 11px; cursor: pointer; padding: 0 4px; }
+  .chip button:hover { color: var(--accent-hover); }
+  .muted { color: var(--text-muted); } .warn { color: var(--warning); } .bad { color: var(--danger); }
+  .wrap { max-height: 720px; overflow: auto; margin-top: 12px; }
+  .wrap:empty { display: none; }
+  .item { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  .item > label { display: flex; gap: 8px; align-items: center; padding: 9px 12px; background: var(--surface2); border-radius: 8px 8px 0 0; font-weight: 600; cursor: pointer; }
+  .item .notes { padding: 0 12px; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
+  .tile { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
+  .tile b { display: block; font-size: 22px; color: var(--text); }
+  .hidden { display: none; }
+  .old { color: var(--text-muted); } .text { max-height: 110px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
+  td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td:first-child { width: 130px; color: var(--text-muted); } td:nth-child(2) { width: 38%; }
+  input[type=text], textarea { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; margin-bottom: 4px; }
+  input[type=text]:focus, textarea:focus { outline: 1px solid var(--accent); }
+  .divider { border-top: 1px solid var(--border); margin: 18px 0 14px; }
+  #notes { margin-top: 10px; font-size: 13px; }
+  .log { white-space: pre-wrap; font: 12px ui-monospace, monospace; max-height: 320px; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+</style>
+<style>
+  td:first-child, td:nth-child(2) { width: auto; color: var(--text); }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  .Same { color: var(--success); } .Different { color: var(--warning); font-weight: 600; }
+  .wrap { max-height: 640px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="logo">£</div>
+    <div>
+      <h1>Richmond prices</h1>
+      <p>Compares Richmond Interiors' prices with the prices in Shopify</p>
+    </div>
+    <a href="/">← Back to Urban Deco tool</a>
+  </header>
+
+  <div class="card">
+    <div class="card-title"><span class="step">1</span> Compare prices</div>
+    <p class="help">Reads every Richmond item from Richmond, finds its product in Shopify by SKU (<b>UD-</b> + CFS product id), and shows both prices side by side. <b>Nothing is saved in Shopify.</b></p>
+    <div class="row">
+      <button class="btn" id="btnRun">Compare prices</button>
+      <button class="btn secondary hidden" id="btnCsv">⬇ Download (CSV)</button>
+    </div>
+    <div class="muted" id="status" style="margin-top:10px"></div>
+    <div id="notes"></div>
+    <div class="summary" id="summary"></div>
+  </div>
+
+  <div class="card hidden" id="results">
+    <div class="card-title">Prices</div>
+    <div class="row">
+      <label class="muted">Show <select id="show">
+        <option value="all">All</option><option value="Different">Different prices</option><option value="Same">Same price</option>
+        <option value="Not in Shopify">Not in Shopify</option><option value="Not in the CFS feed">Not in the CFS feed</option>
+        <option value="Not in Richmond list">In Shopify only</option><option value="Richmond has no price">Richmond has no price</option>
+      </select></label>
+      <input type="text" id="find" placeholder="Search name, code or SKU" style="max-width:280px;margin:0">
+      <span class="muted" id="count"></span>
+    </div>
+    <div class="wrap" id="table"></div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const gbp = n => (n === null || n === undefined ? '' : '£' + Number(n).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+let rows = [], stamp = '';
+
+async function stream(url, onEvent) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', last = null;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      if (chunk.startsWith('data: ')) { last = JSON.parse(chunk.slice(6)); onEvent(last); }
+    }
+  }
+  if (!last || last.type === 'error') throw new Error(last?.message || 'Lost the connection');
+  return last;
+}
+
+function draw() {
+  const want = $('show').value, q = $('find').value.trim().toLowerCase();
+  const list = rows.filter(r => (want === 'all' || r.status === want) && (!q || `${r.name} ${r.title} ${r.code} ${r.sku}`.toLowerCase().includes(q)));
+  $('count').textContent = `${list.length} of ${rows.length}`;
+  $('table').innerHTML = `<table><tr><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
+    list.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
+}
+
+$('btnRun').onclick = async () => {
+  $('btnRun').disabled = true; $('status').textContent = 'Starting…'; $('notes').innerHTML = $('summary').innerHTML = '';
+  try {
+    const done = await stream('/api/richmond/compare', e => { if (e.type === 'status') $('status').textContent = e.message; });
+    rows = done.rows; stamp = done.at;
+    const s = done.summary, tile = (n, t) => `<div class="tile"><b>${n ?? '–'}</b>${t}</div>`;
+    $('summary').innerHTML = tile(s.richmond, 'Richmond items') + tile(s.same, 'same price') + tile(s.different, 'different price') + tile(s.noShopify, 'not in Shopify') + tile(s.noFeed, 'not in the CFS feed') + tile(s.onlyShopify, 'in Shopify only')
+      + tile(s.medianVsList, 'typical Shopify ÷ Richmond list price') + tile(s.medianVsCustomer === null ? null : s.medianVsCustomer.toFixed(3), 'typical Shopify ÷ Richmond customer price');
+    $('notes').innerHTML = (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
+    $('status').textContent = `Done · ${new Date(stamp).toLocaleString('en-GB')}`;
+    $('results').classList.remove('hidden'); $('btnCsv').classList.remove('hidden'); draw();
+  } catch (e) { $('status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  $('btnRun').disabled = false;
+};
+$('show').onchange = $('find').oninput = draw;
+
+const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+$('btnCsv').onclick = () => {
+  const head = ['SKU', 'Shopify product', 'Richmond code', 'Richmond name', 'Richmond list price', 'Richmond customer price', 'Shopify price', 'Shopify compare-at', 'Difference', 'Shopify / list', 'Product status', 'Status'];
+  const body = rows.map(r => [r.sku, r.title, r.code, r.name, r.list, r.customer, r.shopify, r.compareAt, r.diff, r.ratio, r.productStatus, r.status]);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...body].map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  a.download = `richmond-prices-${stamp.slice(0, 16).replace(/[:T]/g, '-')}.csv`; a.click();
+};
+</script>
+</body>
+</html>
