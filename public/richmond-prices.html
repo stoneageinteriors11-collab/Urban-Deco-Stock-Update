@@ -80,7 +80,7 @@
 
   <div class="card">
     <div class="card-title"><span class="step">1</span> Compare prices</div>
-    <p class="help">Reads every Richmond item from Richmond, finds its product in Shopify by SKU (<b>UD-</b> + CFS product id), and shows both prices side by side. <b>Nothing is saved in Shopify.</b></p>
+    <p class="help">Reads every Richmond item from Richmond, finds its product in Shopify by SKU (<b>UD-</b> + CFS product id), and lists the products that are in Shopify with both prices side by side. Items that are not in Shopify are only counted above; the CSV lists them all. <b>Nothing is saved in Shopify.</b></p>
     <div class="row">
       <button class="btn" id="btnRun">Compare prices</button>
       <button class="btn secondary hidden" id="btnCsv">⬇ Download (CSV)</button>
@@ -95,8 +95,6 @@
     <div class="row">
       <label class="muted">Show <select id="show">
         <option value="all">All</option><option value="Different">Different prices</option><option value="Same">Same price</option>
-        <option value="Not in Shopify">Not in Shopify</option><option value="Not in the CFS feed">Not in the CFS feed</option>
-        <option value="Not in Richmond list">In Shopify only</option><option value="Richmond has no price">Richmond has no price</option>
       </select></label>
       <input type="text" id="find" placeholder="Search name, code or SKU" style="max-width:280px;margin:0">
       <span class="muted" id="count"></span>
@@ -128,9 +126,10 @@ async function stream(url, onEvent) {
 
 function draw() {
   const want = $('show').value, q = $('find').value.trim().toLowerCase();
-  const list = rows.filter(r => (want === 'all' || r.status === want) && (!q || `${r.name} ${r.title} ${r.code} ${r.sku}`.toLowerCase().includes(q)));
-  $('count').textContent = `${list.length} of ${rows.length}`;
-  $('table').innerHTML = `<table><tr><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
+  // only products that are in Shopify and that Richmond prices
+  const list = rows.filter(r => (r.status === 'Same' || r.status === 'Different') && (want === 'all' || r.status === want) && (!q || `${r.name} ${r.title} ${r.code} ${r.sku}`.toLowerCase().includes(q)));
+  $('count').textContent = `${list.length} products in Shopify`;
+  $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
     list.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
 }
 
