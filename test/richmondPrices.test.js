@@ -41,5 +41,10 @@ assert.deepStrictEqual([...codeToSku], [['210238', 'UD-600727'], ['300', 'UD-5-7
   // reasons: not a UD SKU · feed has it but Richmond does not · no SKU at all
   const more = R.compare(new Map(), new Map([['500', 'UD-8']]), new Map([['UD-8', { price: 1, title: 'A' }], ['ABC', { price: 2, title: 'B' }]]), [{ price: 3, title: 'C', kind: 'Product' }]);
   assert.deepStrictEqual(more.rows.map(r => /code 500|format|no SKU/.exec(r.reason)[0]), ['code 500', 'format', 'no SKU']);
+  // Richmond renumbered an item: the feed still has the old code, which Richmond keeps as code_Old
+  const renum = new Map([['211640', { code: '211640', codeOld: '-WA-0012', name: 'Wall art', list: 675, customer: null }]]);
+  const old = R.compare(renum, new Map([['-WA-0012', 'UD-647444']]), new Map([['UD-647444', { id: 'v', productId: 'p', title: 'Geisha', status: 'ACTIVE', price: 675 }]]));
+  assert.deepStrictEqual([old.rows[0].sku, old.rows[0].status], ['UD-647444', 'Same']);
+  assert.strictEqual(R.bySku(renum, new Map([['-WA-0012', 'UD-1']])).get('UD-1').code, '211640');
   console.log('richmondPrices tests passed');
 })();

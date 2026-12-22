@@ -4,6 +4,7 @@
  *   CFS feed, brandId 212      productCode → productId (and variants)
  *   Shopify                    SKU UD-{productId}[-{variantId}]
  * So: Richmond code → CFS feed → SKU → the Shopify variant's price.
+ * Richmond renumbers items: the new number is `code`, the old one `code_Old`. CFS may still hold the old one, so both are tried.
  */
 const axios = require('axios');
 
@@ -35,16 +36,16 @@ async function fetchPage(cfg, page, customer, http) {
 }
 
 /** Every item, both price modes → Map(code → { code, name, list, customer, ean }) */
-async function fetchRichmond(cfg, progress = () => {}, http = axios) {
+async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [false, true]) {
   const items = new Map();
-  for (const customer of [false, true]) {
+  for (const customer of modes) {
     let seen = 0;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const d = await fetchPage(cfg, page, customer, http);
       for (const x of d.data) {
         const code = String(x.code ?? '').trim();
         if (!code) continue;
-        const row = items.get(code) || { code, name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '' };
+        const row = items.get(code) || { code, codeOld: String(x.code_Old ?? '').trim(), name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '' };
         if (!customer) row.list = parsePrice(x.salesprice);
         else row.customer = parsePrice(x.priceNet ?? x.priceGross);
         items.set(code, row);
@@ -77,6 +78,14 @@ function skuByCode(feed) {
 
 // UD-{productId} is a product; UD-{productId}-{variantId} is one variant of a product with several
 const kindOf = sku => (/^UD-\d+-\d+$/.test(sku) ? 'Variant' : 'Product');
+/** Map(sku → Richmond item): by the current code first, then by the old code for what is left */
+function bySku(richmond, codeToSku) {
+  const out = new Map();
+  for (const r of richmond.values()) { const sku = codeToSku.get(r.code); if (sku) out.set(sku, r); }
+  for (const r of richmond.values()) { const sku = r.codeOld && codeToSku.get(r.codeOld); if (sku && !out.has(sku)) out.set(sku, r); }
+  return out;
+}
+
 const money = n => (n === null || n === undefined ? null : Math.round(n * 100) / 100);
 const median = list => { const a = list.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
 
@@ -88,8 +97,9 @@ const median = list => { const a = list.filter(Number.isFinite).sort((x, y) => x
 function compare(richmond, codeToSku, shopify, noSku = []) {
   const rows = [], used = new Set();
   const skuToCode = new Map([...codeToSku].map(([code, sku]) => [sku, code]));
+  const resolved = new Map([...bySku(richmond, codeToSku)].map(([sku, r]) => [r.code, sku]));
   for (const r of richmond.values()) {
-    const sku = codeToSku.get(r.code) || '';
+    const sku = resolved.get(r.code) || '';
     const s = sku ? shopify.get(sku) : null;
     const row = { code: r.code, name: r.name, sku, kind: kindOf(sku), list: money(r.list), customer: money(r.customer), shopify: null, diff: null, ratio: null, title: '', status: '' };
     if (s) { used.add(sku); Object.assign(row, { shopify: money(s.price), compareAt: s.compareAt, title: s.title, variantTitle: s.variantTitle || '', productStatus: s.status, shopifyId: s.id, productId: s.productId }); }
@@ -123,4 +133,4 @@ function compare(richmond, codeToSku, shopify, noSku = []) {
   return { rows, summary };
 }
 
-module.exports = { parsePrice, config, fetchRichmond, fetchFeed, skuByCode, compare };
+module.exports = { parsePrice, config, fetchRichmond, fetchFeed, skuByCode, bySku, compare };

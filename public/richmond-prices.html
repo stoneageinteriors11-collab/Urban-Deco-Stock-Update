@@ -105,15 +105,38 @@
     </div>
     <div class="wrap" id="table"></div>
   </div>
+
+  <div class="card hidden" id="actions">
+    <div class="card-title"><span class="step">2</span> Update Shopify prices</div>
+    <p class="help">Tick the products with a <b>different price</b> in the table above (or the box in the table heading for all of them). Each ticked product's Shopify price is set to the <b>Richmond list price</b> shown in the table. Richmond's price is read again when you apply, and only the price changes (not compare-at price, stock or title).</p>
+    <div class="row">
+      <span class="muted" id="selCount"></span>
+      <label class="chk"><input type="checkbox" id="dry" checked> Dry run (only checks, nothing changes)</label>
+      <button class="btn" id="btnApply" disabled>Update ticked prices</button>
+      <button class="btn secondary hidden" id="btnLog">⬇ Download log (CSV)</button>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="card hidden" id="undoCard">
+    <div class="card-title"><span class="step">3</span> Undo</div>
+    <p class="help">A live update downloads an undo file. Choose it here to put the old prices back (a price changed by someone since is left alone).</p>
+    <div class="row">
+      <input type="file" id="undoFile" accept=".json">
+      <button class="btn secondary" id="btnUndo">↩ Undo</button>
+    </div>
+    <div class="log" id="undoLog"></div>
+  </div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const gbp = n => (n === null || n === undefined ? '' : '£' + Number(n).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 let rows = [], stamp = '';
+const selected = new Set();   // SKUs ticked for a price update
 
-async function stream(url, onEvent) {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+async function stream(url, body, onEvent) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
   const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', last = null;
   for (;;) {
@@ -128,7 +151,7 @@ async function stream(url, onEvent) {
   return last;
 }
 
-function draw() {
+function render() {
   const want = $('show').value;
   document.querySelectorAll('.tile').forEach(t => t.classList.toggle('on', t.dataset.show === want));
   const q = $('find').value.trim().toLowerCase();
@@ -142,24 +165,82 @@ function draw() {
       list.map(r => `<tr><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku) || '<span class="bad">none</span>'}</td><td>${product(r)}</td><td class="n">${gbp(r.shopify)}</td><td>${esc(r.reason)}</td></tr>`).join('')}</table>`;
     return;
   }
-  $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th>Type</th><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
-    list.map(r => `<tr><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
+  $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th><input type="checkbox" id="pickAll" title="Tick all products with a different price shown here"></th><th>Type</th><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
+    list.map(r => `<tr><td>${r.status === 'Different' ? `<input type="checkbox" data-sku="${esc(r.sku)}" ${selected.has(r.sku) ? 'checked' : ''}>` : ''}</td><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
 }
 
 $('btnRun').onclick = async () => {
   $('btnRun').disabled = true; $('status').textContent = 'Starting…'; $('notes').innerHTML = $('summary').innerHTML = '';
   try {
-    const done = await stream('/api/richmond/compare', e => { if (e.type === 'status') $('status').textContent = e.message; });
+    const done = await stream('/api/richmond/compare', {}, e => { if (e.type === 'status') $('status').textContent = e.message; });
     rows = done.rows; stamp = done.at;
     const s = done.summary, tile = (n, t, f) => `<button class="tile" data-show="${f}"><b>${n ?? '–'}</b>${t}</button>`;
     $('summary').innerHTML = tile(s.same + s.different, 'items in Shopify', 'all') + tile(s.same, 'same price', 'Same') + tile(s.different, 'different price', 'Different') + tile(s.unmatched, 'not matched to Richmond', 'Not matched');
     $('notes').innerHTML = `<p class="help">Shopify has <b>${done.products.active}</b> active Richmond Interiors products (${done.products.variants} variants). Drafts and archived products are not included.</p>` + (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
     $('status').textContent = `Done · ${new Date(stamp).toLocaleString('en-GB')}`;
-    $('results').classList.remove('hidden'); $('btnCsv').classList.remove('hidden'); draw();
+    selected.clear(); $('results').classList.remove('hidden'); $('actions').classList.remove('hidden'); $('undoCard').classList.remove('hidden'); $('btnCsv').classList.remove('hidden'); draw();
   } catch (e) { $('status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   $('btnRun').disabled = false;
 };
 $('show').onchange = $('find').oninput = draw;
+
+// ticking products for a price update
+function counted() {
+  const n = selected.size;
+  $('selCount').textContent = n ? `${n} product(s) ticked` : 'Nothing ticked yet';
+  $('btnApply').disabled = !n;
+  const boxes = [...document.querySelectorAll('#table [data-sku]')], pick = $('pickAll');
+  if (pick) { pick.checked = boxes.length > 0 && boxes.every(b => b.checked); pick.disabled = !boxes.length; }
+}
+$('table').onchange = e => {
+  if (e.target.id === 'pickAll') document.querySelectorAll('#table [data-sku]').forEach(b => { b.checked = e.target.checked; e.target.checked ? selected.add(b.dataset.sku) : selected.delete(b.dataset.sku); });
+  else if (e.target.dataset.sku) e.target.checked ? selected.add(e.target.dataset.sku) : selected.delete(e.target.dataset.sku);
+  counted();
+};
+function draw() { render(); counted(); }
+
+const say = (t, id = 'log') => { $(id).textContent += t + '\n'; $(id).scrollTop = $(id).scrollHeight; };
+const save = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); };
+let runLog = '', logName = '';
+$('btnLog').onclick = () => save(logName, runLog, 'text/csv;charset=utf-8');
+
+$('btnApply').onclick = async () => {
+  const dryRun = $('dry').checked;
+  const items = rows.filter(r => selected.has(r.sku) && r.status === 'Different').map(r => ({ variantId: r.shopifyId, productId: r.productId, sku: r.sku }));
+  if (!items.length) return;
+  if (!dryRun && !confirm(`Change the price of ${items.length} product(s) in the live store to the Richmond list price?`)) return;
+  $('btnApply').disabled = true; $('log').textContent = ''; $('btnLog').classList.add('hidden');
+  const results = [], undo = [];
+  try {
+    await stream('/api/richmond/apply', { items, dryRun }, e => {
+      if (e.type === 'status') say(e.message);
+      if (e.type === 'undo-entry') undo.push(e.entry);
+      if (e.type === 'progress') { say(`${e.done}/${e.total} ${e.row.status}: ${e.row.sku} ${e.row.title ? '· ' + e.row.title + ' ' : ''}${e.row.message}`); results.push(e.row); }
+      if (e.type === 'done') say(e.message);
+    });
+  } catch (err) { say(`Stopped: ${err.message}`); }
+  if (undo.length) save(`richmond-undo-${Date.now()}.json`, JSON.stringify({ entries: undo }), 'application/json');
+  if (results.length) {
+    const head = ['SKU', 'Product', 'Price before', 'Price after (Richmond list)', 'Result', 'Details'];
+    runLog = '\ufeff' + [head, ...results.map(r => [r.sku, r.title, r.before, r.after, r.status, r.message])].map(r => r.map(cell).join(',')).join('\r\n');
+    logName = `richmond-${dryRun ? 'dry-run' : 'update'}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
+    $('btnLog').classList.remove('hidden'); save(logName, runLog, 'text/csv;charset=utf-8');
+  }
+  if (!dryRun) say('Click "Compare prices" again to see the new prices.');
+  counted();
+};
+
+$('btnUndo').onclick = async () => {
+  const f = $('undoFile').files[0]; if (!f) return say('Choose the undo file first.', 'undoLog');
+  let entries;
+  try { entries = JSON.parse(await f.text()).entries; } catch (_) { return say('That is not an undo file.', 'undoLog'); }
+  if (!Array.isArray(entries) || !entries.length) return say('The file has no price entries.', 'undoLog');
+  if (!confirm(`Put ${entries.length} price(s) back to what they were?`)) return;
+  $('undoLog').textContent = ''; $('btnUndo').disabled = true;
+  try { await stream('/api/richmond/undo', { entries }, e => { if (e.type === 'progress') say(`${e.done}/${e.total} ${e.row.status}: ${e.row.sku} ${e.row.message}`, 'undoLog'); if (e.type === 'done') say(e.message, 'undoLog'); }); }
+  catch (err) { say(`Stopped: ${err.message}`, 'undoLog'); }
+  $('btnUndo').disabled = false;
+};
 // the cards filter the table
 $('summary').onclick = e => {
   const b = e.target.closest('.tile'); if (!b) return;

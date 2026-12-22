@@ -63,4 +63,116 @@ router.post('/compare', async (req, res) => {
   if (!res.writableEnded) res.end();
 });
 
+// ── Update prices: Shopify price = Richmond's current list price ──────────────────────────────
+const fs = require('fs');
+const path = require('path');
+const Q_VARIANTS = `query currentPrices($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id sku price product { id title status } } } }`;
+const M_PRICE = `mutation setPrice($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+  productVariants { id price } userErrors { field message } } }`;
+const fixed = n => (Math.round(n * 100) / 100).toFixed(2);
+let busy = false;
+
+function sse(res) {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  const send = o => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(o)}\n\n`); };
+  const ping = setInterval(() => send({ type: 'ping' }), 15000);
+  S.startKeepAwake();
+  return { send, end: () => { clearInterval(ping); S.stopKeepAwake(); if (!res.writableEnded) res.end(); } };
+}
+
+async function setPrice(client, productId, id, price) {
+  const r = (await S.gql(client, M_PRICE, { productId, variants: [{ id, price }] })).productVariantsBulkUpdate;
+  if (r.userErrors?.length) throw new Error(r.userErrors.map(e => e.message).join('; '));
+}
+
+/**
+ * items: [{ variantId, productId, sku }]. The new price is read from Richmond again here, never taken from the page,
+ * so a stale page cannot write an old price. Only active products are changed.
+ */
+router.post('/apply', async (req, res) => {
+  const { cfg, missing } = R.config();
+  if (missing.length) return res.status(400).json({ error: `Add ${missing.join(', ')} to the .env file first.` });
+  const items = (req.body?.items || []).filter(i => i?.variantId && i?.productId && i?.sku);
+  const dryRun = req.body?.dryRun !== false;
+  if (!items.length) return res.status(400).json({ error: 'Nothing selected' });
+  if (!dryRun && busy) return res.status(409).json({ error: 'Another price update is running' });
+  if (!dryRun) busy = true;
+  const { send, end } = sse(res);
+  const runId = `richmond-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}`;
+  const entries = [];
+  try {
+    const client = S.graphqlClient();
+    send({ type: 'status', message: 'Reading Richmond prices again…' });
+    const richmond = await R.fetchRichmond(cfg, m => send({ type: 'status', message: m }), undefined, [false]);
+    const target = R.bySku(richmond, R.skuByCode(await R.fetchFeed()));
+    const current = new Map();
+    for (let i = 0; i < items.length; i += 50) {
+      const d = await S.gql(client, Q_VARIANTS, { ids: items.slice(i, i + 50).map(x => x.variantId) });
+      for (const n of d.nodes) if (n?.id) current.set(n.id, n);
+    }
+    let done = 0;
+    for (const it of items) {
+      const now = current.get(it.variantId), r = target.get(it.sku);
+      const row = { sku: it.sku, title: now?.product?.title || '', before: now?.price ?? null, after: null, status: '', message: '' };
+      try {
+        if (!now) { row.status = 'skipped'; row.message = 'The variant no longer exists in Shopify'; }
+        else if (now.sku !== it.sku) { row.status = 'skipped'; row.message = `The SKU in Shopify is now ${now.sku}`; }
+        else if (now.product.status !== 'ACTIVE') { row.status = 'skipped'; row.message = 'The product is not active any more'; }
+        else if (!r || !(r.list > 0)) { row.status = 'skipped'; row.message = 'Richmond has no price for it now'; }
+        else {
+          row.after = fixed(r.list);
+          if (Number(now.price) === Number(row.after)) { row.status = 'skipped'; row.message = `Already £${row.after}`; }
+          else if (dryRun) { row.status = 'dry_run'; row.message = `£${fixed(Number(now.price))} → £${row.after}`; }
+          else {
+            const e = { kind: 'price', variantId: it.variantId, productId: now.product.id, sku: it.sku, before: now.price, after: row.after };
+            entries.push(e); send({ type: 'undo-entry', entry: e });   // saved before the write, so a crash can still be undone
+            await setPrice(client, now.product.id, it.variantId, row.after);
+            row.status = 'updated'; row.message = `£${fixed(Number(now.price))} → £${row.after}`;
+          }
+        }
+      } catch (e) { row.status = 'error'; row.message = e.message; }
+      send({ type: 'progress', done: ++done, total: items.length, row });
+      if (!dryRun) await S.sleep(120);
+    }
+    if (entries.length) {
+      const dir = path.join(__dirname, '..', 'uploads', 'richmond-undo');
+      try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, `${runId}.json`), JSON.stringify({ entries })); } catch (_) { /* the browser also got the file */ }
+    }
+    send({ type: 'done', dryRun, runId, message: dryRun ? 'Dry run finished. Nothing was changed.' : `Finished: ${entries.length} price(s) changed.` });
+  } catch (e) { logRunError('richmond: apply', {}, e); send({ type: 'error', message: e.message }); }
+  if (!dryRun) busy = false;
+  end();
+});
+
+/** entries from an undo file: put the old price back, unless someone has changed it since */
+router.post('/undo', async (req, res) => {
+  const entries = (req.body?.entries || []).filter(e => e?.kind === 'price' && e.variantId && e.productId);
+  if (!entries.length) return res.status(400).json({ error: 'No price entries in that file' });
+  if (busy) return res.status(409).json({ error: 'Another price update is running' });
+  busy = true;
+  const { send, end } = sse(res);
+  try {
+    const client = S.graphqlClient();
+    const current = new Map();
+    for (let i = 0; i < entries.length; i += 50) for (const n of (await S.gql(client, Q_VARIANTS, { ids: entries.slice(i, i + 50).map(x => x.variantId) })).nodes) if (n?.id) current.set(n.id, n);
+    let done = 0;
+    for (const e of entries) {
+      const now = current.get(e.variantId), row = { sku: e.sku, status: '', message: '' };
+      try {
+        if (!now) { row.status = 'skipped'; row.message = 'The variant no longer exists'; }
+        else if (Number(now.price) !== Number(e.after)) { row.status = 'skipped'; row.message = `Price is £${fixed(Number(now.price))} now, not the £${fixed(Number(e.after))} this run set: left as it is`; }
+        else { await setPrice(client, e.productId, e.variantId, fixed(Number(e.before))); row.status = 'restored'; row.message = `£${fixed(Number(e.after))} → £${fixed(Number(e.before))}`; }
+      } catch (err) { row.status = 'error'; row.message = err.message; }
+      send({ type: 'progress', done: ++done, total: entries.length, row });
+      await S.sleep(120);
+    }
+    send({ type: 'done', message: 'Undo finished.' });
+  } catch (e) { logRunError('richmond: undo', {}, e); send({ type: 'error', message: e.message }); }
+  busy = false;
+  end();
+});
+
 module.exports = router;
