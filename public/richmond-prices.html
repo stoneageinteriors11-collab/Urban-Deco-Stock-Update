@@ -146,7 +146,7 @@ $('btnRun').onclick = async () => {
     rows = done.rows; stamp = done.at;
     const s = done.summary, tile = (n, t, f) => `<button class="tile" data-show="${f}"><b>${n ?? '–'}</b>${t}</button>`;
     $('summary').innerHTML = tile(s.same + s.different, 'items in Shopify', 'all') + tile(s.same, 'same price', 'Same') + tile(s.different, 'different price', 'Different');
-    $('notes').innerHTML = (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
+    $('notes').innerHTML = `<p class="help">Shopify has <b>${done.products.active}</b> active Richmond Interiors products (${done.products.variants} variants). Drafts and archived products are not included.</p>` + (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
     $('status').textContent = `Done · ${new Date(stamp).toLocaleString('en-GB')}`;
     $('results').classList.remove('hidden'); $('btnCsv').classList.remove('hidden'); draw();
   } catch (e) { $('status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
