@@ -83,9 +83,11 @@ const median = list => { const a = list.filter(Number.isFinite).sort((x, y) => x
 /**
  * rows: one per Richmond item, then Shopify variants that Richmond does not list.
  * shopify: Map(sku → { id, productId, title, status, price, compareAt })
+ * noSku:   active variants with no SKU at all (they cannot be matched)
  */
-function compare(richmond, codeToSku, shopify) {
+function compare(richmond, codeToSku, shopify, noSku = []) {
   const rows = [], used = new Set();
+  const skuToCode = new Map([...codeToSku].map(([code, sku]) => [sku, code]));
   for (const r of richmond.values()) {
     const sku = codeToSku.get(r.code) || '';
     const s = sku ? shopify.get(sku) : null;
@@ -101,12 +103,19 @@ function compare(richmond, codeToSku, shopify) {
     }
     rows.push(row);
   }
-  for (const [sku, s] of shopify) if (!used.has(sku)) rows.push({ code: '', name: '', sku, kind: kindOf(sku), variantTitle: s.variantTitle || '', list: null, customer: null, shopify: money(s.price), diff: null, ratio: null, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId, status: 'Not in Richmond list' });
+  // active Shopify items that Richmond cannot price, each with the reason
+  const why = sku => {
+    if (!/^UD-\d+(-\d+)?$/.test(sku)) return `The SKU "${sku}" is not in the UD-{CFS product id} format, so it cannot be linked to Richmond`;
+    if (skuToCode.has(sku)) return `Richmond does not list code ${skuToCode.get(sku)} (the CFS feed has it, Richmond's price list does not)`;
+    return 'This SKU is not in the CFS Richmond feed (product removed or inactive at CFS)';
+  };
+  for (const [sku, s] of shopify) if (!used.has(sku)) rows.push({ code: '', name: '', sku, kind: kindOf(sku), variantTitle: s.variantTitle || '', list: null, customer: null, shopify: money(s.price), diff: null, ratio: null, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId, status: 'Not matched', reason: why(sku) });
+  for (const s of noSku) rows.push({ code: '', name: '', sku: '', kind: s.kind, variantTitle: s.variantTitle || '', list: null, customer: null, shopify: money(s.price), diff: null, ratio: null, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId, status: 'Not matched', reason: 'This variant has no SKU, so it cannot be linked to Richmond' });
   const matched = rows.filter(r => r.ratio !== null);
   const summary = {
     richmond: richmond.size, matched: matched.length, same: rows.filter(r => r.status === 'Same').length, different: rows.filter(r => r.status === 'Different').length,
     noFeed: rows.filter(r => r.status === 'Not in the CFS feed').length, noShopify: rows.filter(r => r.status === 'Not in Shopify').length,
-    onlyShopify: rows.filter(r => r.status === 'Not in Richmond list').length, noPrice: rows.filter(r => r.status === 'Richmond has no price').length,
+    unmatched: rows.filter(r => r.status === 'Not matched').length, noPrice: rows.filter(r => r.status === 'Richmond has no price').length,
     // what Shopify charges compared with Richmond's list price, and with the customer price
     medianVsList: median(matched.map(r => r.ratio)),
     medianVsCustomer: median(matched.filter(r => r.customer).map(r => r.shopify / r.customer)),

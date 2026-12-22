@@ -34,8 +34,12 @@ assert.deepStrictEqual([...codeToSku], [['210238', 'UD-600727'], ['300', 'UD-5-7
   ]);
   shopify.get('UD-600727').price = 975; shopify.get('UD-5-77').price = 120; shopify.get('UD-9-9').price = 5;
   const { rows, summary } = R.compare(richmond, codeToSku, shopify);
-  assert.deepStrictEqual(rows.map(r => [r.code || r.sku, r.status, r.diff, r.ratio]), [['210238', 'Same', 0, 1], ['300', 'Different', 20, 1.2], ['404', 'Not in the CFS feed', null, null], ['UD-9-9', 'Not in Richmond list', null, null]]);
+  assert.deepStrictEqual(rows.map(r => [r.code || r.sku, r.status, r.diff, r.ratio]), [['210238', 'Same', 0, 1], ['300', 'Different', 20, 1.2], ['404', 'Not in the CFS feed', null, null], ['UD-9-9', 'Not matched', null, null]]);
   assert.deepStrictEqual(rows.map(r => r.kind), ['Product', 'Variant', 'Product', 'Variant']);
-  assert.deepStrictEqual([summary.richmond, summary.same, summary.different, summary.noFeed, summary.onlyShopify], [3, 1, 1, 1, 1]);
+  assert.deepStrictEqual([summary.richmond, summary.same, summary.different, summary.noFeed, summary.unmatched], [3, 1, 1, 1, 1]);
+  assert(/not in the CFS Richmond feed/.test(rows[3].reason));
+  // reasons: not a UD SKU · feed has it but Richmond does not · no SKU at all
+  const more = R.compare(new Map(), new Map([['500', 'UD-8']]), new Map([['UD-8', { price: 1, title: 'A' }], ['ABC', { price: 2, title: 'B' }]]), [{ price: 3, title: 'C', kind: 'Product' }]);
+  assert.deepStrictEqual(more.rows.map(r => /code 500|format|no SKU/.exec(r.reason)[0]), ['code 500', 'format', 'no SKU']);
   console.log('richmondPrices tests passed');
 })();

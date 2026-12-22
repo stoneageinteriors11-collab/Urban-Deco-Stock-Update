@@ -98,7 +98,7 @@
     <div class="card-title">Prices</div>
     <div class="row">
       <label class="muted">Show <select id="show">
-        <option value="all">All</option><option value="Different">Different prices</option><option value="Same">Same price</option><option value="Product">Products only</option><option value="Variant">Variants only</option>
+        <option value="all">All</option><option value="Different">Different prices</option><option value="Same">Same price</option><option value="Not matched">Not matched</option><option value="Product">Products only</option><option value="Variant">Variants only</option>
       </select></label>
       <input type="text" id="find" placeholder="Search name, code or SKU" style="max-width:280px;margin:0">
       <span class="muted" id="count"></span>
@@ -132,9 +132,16 @@ function draw() {
   const want = $('show').value;
   document.querySelectorAll('.tile').forEach(t => t.classList.toggle('on', t.dataset.show === want));
   const q = $('find').value.trim().toLowerCase();
-  // only products that are in Shopify and that Richmond prices
-  const list = rows.filter(r => (r.status === 'Same' || r.status === 'Different') && (want === 'all' || r.status === want || r.kind === want) && (!q || `${r.name} ${r.title} ${r.code} ${r.sku}`.toLowerCase().includes(q)));
-  $('count').textContent = `${list.length} products in Shopify`;
+  // the table lists active Shopify products that Richmond prices; "Not matched" lists the ones it cannot price, with the reason
+  const unmatched = want === 'Not matched';
+  const list = rows.filter(r => (unmatched ? r.status === 'Not matched' : (r.status === 'Same' || r.status === 'Different') && (want === 'all' || r.status === want || r.kind === want)) && (!q || `${r.name} ${r.title} ${r.code} ${r.sku} ${r.reason || ''}`.toLowerCase().includes(q)));
+  $('count').textContent = unmatched ? `${list.length} active Shopify items Richmond cannot price` : `${list.length} products in Shopify`;
+  const product = r => `${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}`;
+  if (unmatched && list.length) {
+    $('table').innerHTML = `<table><tr><th>Type</th><th>SKU</th><th>Product</th><th class="n">Shopify price</th><th>Why it is not matched</th></tr>${
+      list.map(r => `<tr><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku) || '<span class="bad">none</span>'}</td><td>${product(r)}</td><td class="n">${gbp(r.shopify)}</td><td>${esc(r.reason)}</td></tr>`).join('')}</table>`;
+    return;
+  }
   $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th>Type</th><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
     list.map(r => `<tr><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
 }
@@ -145,7 +152,7 @@ $('btnRun').onclick = async () => {
     const done = await stream('/api/richmond/compare', e => { if (e.type === 'status') $('status').textContent = e.message; });
     rows = done.rows; stamp = done.at;
     const s = done.summary, tile = (n, t, f) => `<button class="tile" data-show="${f}"><b>${n ?? '–'}</b>${t}</button>`;
-    $('summary').innerHTML = tile(s.same + s.different, 'items in Shopify', 'all') + tile(s.same, 'same price', 'Same') + tile(s.different, 'different price', 'Different');
+    $('summary').innerHTML = tile(s.same + s.different, 'items in Shopify', 'all') + tile(s.same, 'same price', 'Same') + tile(s.different, 'different price', 'Different') + tile(s.unmatched, 'not matched to Richmond', 'Not matched');
     $('notes').innerHTML = `<p class="help">Shopify has <b>${done.products.active}</b> active Richmond Interiors products (${done.products.variants} variants). Drafts and archived products are not included.</p>` + (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
     $('status').textContent = `Done · ${new Date(stamp).toLocaleString('en-GB')}`;
     $('results').classList.remove('hidden'); $('btnCsv').classList.remove('hidden'); draw();
@@ -162,8 +169,8 @@ $('summary').onclick = e => {
 
 const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
 $('btnCsv').onclick = () => {
-  const head = ['Type', 'SKU', 'Shopify product', 'Variant', 'Richmond code', 'Richmond name', 'Richmond list price', 'Richmond customer price', 'Shopify price', 'Shopify compare-at', 'Difference', 'Shopify / list', 'Product status', 'Status'];
-  const body = rows.map(r => [r.kind, r.sku, r.title, r.variantTitle, r.code, r.name, r.list, r.customer, r.shopify, r.compareAt, r.diff, r.ratio, r.productStatus, r.status]);
+  const head = ['Type', 'SKU', 'Shopify product', 'Variant', 'Richmond code', 'Richmond name', 'Richmond list price', 'Richmond customer price', 'Shopify price', 'Shopify compare-at', 'Difference', 'Shopify / list', 'Product status', 'Status', 'Reason'];
+  const body = rows.map(r => [r.kind, r.sku, r.title, r.variantTitle, r.code, r.name, r.list, r.customer, r.shopify, r.compareAt, r.diff, r.ratio, r.productStatus, r.status, r.reason]);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...body].map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   a.download = `richmond-prices-${stamp.slice(0, 16).replace(/[:T]/g, '-')}.csv`; a.click();
