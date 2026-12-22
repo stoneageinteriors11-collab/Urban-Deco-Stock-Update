@@ -75,6 +75,8 @@ function skuByCode(feed) {
   return map;
 }
 
+// UD-{productId} is a product; UD-{productId}-{variantId} is one variant of a product with several
+const kindOf = sku => (/^UD-\d+-\d+$/.test(sku) ? 'Variant' : 'Product');
 const money = n => (n === null || n === undefined ? null : Math.round(n * 100) / 100);
 const median = list => { const a = list.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
 
@@ -87,8 +89,8 @@ function compare(richmond, codeToSku, shopify) {
   for (const r of richmond.values()) {
     const sku = codeToSku.get(r.code) || '';
     const s = sku ? shopify.get(sku) : null;
-    const row = { code: r.code, name: r.name, sku, list: money(r.list), customer: money(r.customer), shopify: null, diff: null, ratio: null, title: '', status: '' };
-    if (s) { used.add(sku); Object.assign(row, { shopify: money(s.price), compareAt: s.compareAt, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId }); }
+    const row = { code: r.code, name: r.name, sku, kind: kindOf(sku), list: money(r.list), customer: money(r.customer), shopify: null, diff: null, ratio: null, title: '', status: '' };
+    if (s) { used.add(sku); Object.assign(row, { shopify: money(s.price), compareAt: s.compareAt, title: s.title, variantTitle: s.variantTitle || '', productStatus: s.status, shopifyId: s.id, productId: s.productId }); }
     if (!sku) row.status = 'Not in the CFS feed';
     else if (!s) row.status = 'Not in Shopify';
     else if (row.list === null) row.status = 'Richmond has no price';
@@ -99,7 +101,7 @@ function compare(richmond, codeToSku, shopify) {
     }
     rows.push(row);
   }
-  for (const [sku, s] of shopify) if (!used.has(sku)) rows.push({ code: '', name: '', sku, list: null, customer: null, shopify: money(s.price), diff: null, ratio: null, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId, status: 'Not in Richmond list' });
+  for (const [sku, s] of shopify) if (!used.has(sku)) rows.push({ code: '', name: '', sku, kind: kindOf(sku), variantTitle: s.variantTitle || '', list: null, customer: null, shopify: money(s.price), diff: null, ratio: null, title: s.title, productStatus: s.status, shopifyId: s.id, productId: s.productId, status: 'Not in Richmond list' });
   const matched = rows.filter(r => r.ratio !== null);
   const summary = {
     richmond: richmond.size, matched: matched.length, same: rows.filter(r => r.status === 'Same').length, different: rows.filter(r => r.status === 'Different').length,

@@ -14,7 +14,7 @@ const VENDOR = 'Richmond Interiors';
 
 const Q_PRODUCTS = `query richmondProducts($after: String, $q: String) { products(first: 25, after: $after, query: $q) {
   pageInfo { hasNextPage endCursor }
-  nodes { id title status variants(first: 35) { pageInfo { hasNextPage } nodes { id sku price compareAtPrice } } } } }`;
+  nodes { id title status variants(first: 35) { pageInfo { hasNextPage } nodes { id sku title price compareAtPrice } } } } }`;
 
 async function shopifyPrices(client, progress) {
   const map = new Map(), cut = [];
@@ -23,7 +23,7 @@ async function shopifyPrices(client, progress) {
     const d = await S.gql(client, Q_PRODUCTS, { after, q: `vendor:'${VENDOR}'` });
     for (const p of d.products.nodes) {
       if (p.variants.pageInfo.hasNextPage) cut.push(p.title);
-      for (const v of p.variants.nodes) if (v.sku) map.set(v.sku.trim(), { id: v.id, productId: p.id, title: p.title, status: p.status, price: Number(v.price), compareAt: v.compareAtPrice });
+      for (const v of p.variants.nodes) if (v.sku) map.set(v.sku.trim(), { id: v.id, productId: p.id, title: p.title, variantTitle: v.title, status: p.status, price: Number(v.price), compareAt: v.compareAtPrice });
     }
     progress(`Shopify ${VENDOR} variants read: ${map.size}`);
     after = d.products.pageInfo.hasNextPage ? d.products.pageInfo.endCursor : null;
