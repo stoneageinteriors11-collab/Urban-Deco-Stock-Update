@@ -31,10 +31,11 @@ const shapeCol = c => c && ({ ...c, rules: c.ruleSet?.rules || [], disjunctive: 
 // JSON metafields have a size limit, so the per-product rows are split over several
 const CHUNK = 60000;
 const productKey = i => `name_book_products_${i}`;
+const collectionKey = i => `name_book_collections_${i}`;
 
 async function loadBook(gql, client) {
   const d = await gql(client, Q_BOOK);
-  const book = { shopId: d.shop.id, names: [], rules: [], products: {}, useSheetText: false, parts: 0 };
+  const book = { shopId: d.shop.id, names: [], rules: [], products: {}, collections: [], useSheetText: false, parts: 0 };
   if (!d.shop.metafield?.value) return book;
   const saved = JSON.parse(d.shop.metafield.value);   // unreadable = stop, never import with old names
   const names = (Array.isArray(saved) ? saved : saved.rules || []).filter(r => r.from && r.to);
@@ -45,23 +46,35 @@ async function loadBook(gql, client) {
     const p = await gql(client, `query { shop { part: metafield(namespace: "${NS}", key: "${productKey(i)}") { value } } }`);
     Object.assign(book.products, JSON.parse(p.shop.part.value));
   }
+  for (let i = 0; i < (saved.colParts || 0); i++) {
+    const p = await gql(client, `query { shop { part: metafield(namespace: "${NS}", key: "${collectionKey(i)}") { value } } }`);
+    book.collections.push(...JSON.parse(p.shop.part.value));
+  }
   return book;
 }
 
-async function saveBook(gql, client, { rules, products = {}, useSheetText = false }) {
+async function saveBook(gql, client, { rules, products = {}, collections = [], useSheetText = false }) {
   const { shopId } = await loadBook(gql, client);
-  const parts = [];
-  let cur = {}, size = 0;
-  for (const [id, row] of Object.entries(products)) {
-    const len = JSON.stringify(row).length + id.length + 4;
-    if (size && size + len > CHUNK) { parts.push(cur); cur = {}; size = 0; }
-    cur[id] = row; size += len;
-  }
-  if (size) parts.push(cur);
+  // a metafield is limited in size: the rows are split over several
+  const split = (entries, add) => {
+    const parts = [];
+    let cur = null, size = 0;
+    for (const e of entries) {
+      const len = JSON.stringify(e).length + 4;
+      if (cur && size + len > CHUNK) { parts.push(cur); cur = null; }
+      if (!cur) { cur = add.make(); size = 0; }
+      add.put(cur, e); size += len;
+    }
+    if (cur) parts.push(cur);
+    return parts;
+  };
+  const parts = split(Object.entries(products), { make: () => ({}), put: (o, [id, row]) => { o[id] = row; } });
+  const colParts = split(collections, { make: () => [], put: (a, c) => a.push(c) });
   const mf = (key, value) => ({ ownerId: shopId, namespace: NS, key, type: 'json', value: JSON.stringify(value) });
   // the parts first, the index last: a failed save leaves the old index in place
   for (const [i, part] of parts.entries()) check((await gql(client, M_SET, { m: [mf(productKey(i), part)] })).metafieldsSet, 'Saving the name list');
-  check((await gql(client, M_SET, { m: [mf(KEY, { rules, useSheetText, parts: parts.length })] })).metafieldsSet, 'Saving the name list');
+  for (const [i, part] of colParts.entries()) check((await gql(client, M_SET, { m: [mf(collectionKey(i), part)] })).metafieldsSet, 'Saving the name list');
+  check((await gql(client, M_SET, { m: [mf(KEY, { rules, useSheetText, parts: parts.length, colParts: colParts.length })] })).metafieldsSet, 'Saving the name list');
 }
 
 async function all(gql, client, query, root, onPage) {
@@ -175,7 +188,7 @@ async function scan(gql, client, book, writer, progress = () => {}, { wholeStore
   if (fileOnly) await listed(gql, client, wanted, look);
   else await all(gql, client, Q_PRODUCTS, 'products', look);
   await all(gql, client, Q_COLLECTIONS, 'collections', async node => {
-    const c = shapeCol(node), plan = planCollection(c, book.rules);
+    const c = shapeCol(node), plan = planCollection(c, book.rules, book.collections);
     if (!plan) return;
     const rc = plan.titleRules.length ? await ruleChanges(gql, client, c, plan.titleRules, products, book) : { changes: [], manual: [] };
     const manual = [...plan.manual, ...rc.manual];
@@ -251,7 +264,7 @@ async function writeCollection(gql, client, id, fields, oldHandle) {
 async function applyCollection(gql, client, { id, ruleChanges: wanted = [] }, book, { dryRun = true, onBefore = () => {} } = {}) {
   const c = shapeCol((await gql(client, Q_COLLECTION, { id })).collection);
   if (!c) return { status: 'error', message: 'Collection no longer exists' };
-  const plan = planCollection(c, book.rules);
+  const plan = planCollection(c, book.rules, book.collections);
   // the conditions were worked out in the preview, before the products were renamed
   const rules = newRules(c.rules, wanted, book);
   if (!plan?.after && !rules) return { status: 'skipped', message: `Nothing left to change · ${c.title}` };

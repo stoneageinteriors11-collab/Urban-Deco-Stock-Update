@@ -28,6 +28,14 @@ async function renameInput(input, { vendor }, book, writer) {
 function renameCollections(collections, vendor, book, store = []) {
   for (const c of collections) {
     if (c.status === 'exists') continue;
+    // the team's own range name first
+    const hit = N.collectionHit(c.title, book.collections);
+    if (hit) {
+      c.title = hit.to;
+      const exists = store.find(x => N.norm(x.title) === N.norm(c.title));
+      if (exists) Object.assign(c, { status: 'exists', existing: { id: exists.id, title: exists.title, handle: exists.handle, smart: !!exists.smart }, smart: !!exists.smart, near: undefined, ticked: !exists.smart });
+      continue;
+    }
     const rules = book.rules.filter(r => r.type === 'range' && (!r.vendor || N.norm(N.storeVendor(r.vendor)) === N.norm(vendor)) && N.has(c.title, r.from));
     if (!rules.length) continue;
     c.title = N.swapText(c.title, rules);

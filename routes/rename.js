@@ -26,7 +26,7 @@ const DIR = path.join(__dirname, '../uploads/rename-undo');
 const runFile = id => (/^rename-\d{14}$/.test(String(id)) ? path.join(DIR, `${id}.json`) : null);
 let busy = false;   // one apply / undo at a time
 
-const summary = b => ({ rules: b.names || b.rules, products: Object.keys(b.products || {}).length, useSheetText: !!b.useSheetText });
+const summary = b => ({ rules: b.names || b.rules, products: Object.keys(b.products || {}).length, collections: (b.collections || []).length, useSheetText: !!b.useSheetText });
 
 router.get('/book', async (req, res) => {
   try { res.json({ ...summary(await store.loadBook(S.gql, S.graphqlClient())), writer: getWriter().id }); }
@@ -38,22 +38,25 @@ router.post('/book', upload.single('file'), async (req, res) => {
     if (!req.file) throw new Error('No file');
     const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
-    const sheet = P.isProductSheet(rows) ? P.parseProductSheet(rows) : { ...N.parseRows(rows), products: {} };
+    const sheet = P.isProductSheet(rows) ? P.parseProductSheet(rows) : { ...N.parseRows(rows), products: {}, collections: [] };
     if (sheet.problems.length) return res.status(400).json({ error: sheet.problems.join('\n') });
     if (!sheet.rules.length && !Object.keys(sheet.products).length) throw new Error('The sheet has no names');
     const client = S.graphqlClient();
     // sheets arrive one range at a time, so they add to the list unless "replace" is ticked
-    const old = req.body?.replace === 'true' ? { names: [], rules: [], products: {} } : await store.loadBook(S.gql, client);
+    const old = req.body?.replace === 'true' ? { names: [], rules: [], products: {}, collections: [] } : await store.loadBook(S.gql, client);
     const key = r => `${N.norm(r.vendor)}|${N.norm(r.from)}|${N.norm(r.productType)}`;
     const byKey = new Map(old.names.map(r => [key(r), r]));
     for (const r of sheet.rules) byKey.set(key(r), byKey.has(key(r)) ? N.carry(byKey.get(key(r)), r) : r);
     const rules = [...byKey.values()];
     const clashes = N.checkRules(rules);
     if (clashes.length) return res.status(400).json({ error: `Clashes with the saved list:\n${clashes.join('\n')}` });
-    const book = { rules, products: { ...old.products, ...sheet.products }, useSheetText: req.body?.useSheetText === 'true' };
+    const named = new Map((old.collections || []).map(c => [N.norm(c.from), c]));
+    for (const c of sheet.collections || []) named.set(N.norm(c.from), c);
+    // a sheet that brings its own names for every product is used as it is
+    const book = { rules, products: { ...old.products, ...sheet.products }, collections: [...named.values()], useSheetText: req.body?.useSheetText === 'true' || !!sheet.ownText || !!old.useSheetText };
     await store.saveBook(S.gql, client, book);
     // tell staff what this file changed: a second upload of the same file says so
-    res.json({ ...summary(book), upload: P.compare(old, sheet) });
+    res.json({ ...summary(book), upload: { ...P.compare(old, sheet), collections: (sheet.collections || []).length } });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
@@ -62,7 +65,7 @@ router.post('/book/name', async (req, res) => {
   try {
     const client = S.graphqlClient();
     const old = await store.loadBook(S.gql, client);
-    const book = N.editBook({ rules: old.names, products: old.products, useSheetText: old.useSheetText }, req.body || {}, req.body?.to ?? null);
+    const book = N.editBook({ rules: old.names, products: old.products, collections: old.collections, useSheetText: old.useSheetText }, req.body || {}, req.body?.to ?? null);
     await store.saveBook(S.gql, client, book);
     res.json(summary(book));
   } catch (e) { res.status(400).json({ error: e.message }); }

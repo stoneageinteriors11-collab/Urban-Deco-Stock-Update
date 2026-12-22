@@ -47,7 +47,7 @@ function checkRules(rules) {
     if (has(r.to, r.from)) problems.push(`${at}: the new name still contains the old one`);
     rules.forEach((o, j) => {
       if (i === j || !overlaps(r.vendor, o.vendor)) return;
-      if (j < i && norm(o.from) === norm(r.from) && overlaps(r.productType, o.productType)) problems.push(`${at}: "${r.from}" is listed twice`);
+      if (j < i && norm(o.from) === norm(r.from) && norm(r.productType) === norm(o.productType)) problems.push(`${at}: "${r.from}" is listed twice`);
       if (o.from && has(r.to, o.from)) problems.push(`${at}: the new name "${r.to}" is itself being renamed`);
       if (j < i && norm(o.to) === norm(r.to) && norm(o.from) !== norm(r.from)) problems.push(`${at}: two names would both become "${r.to}"`);
     });
@@ -63,7 +63,7 @@ function rulesFor(product, rules) {
     if (has(product.title, r.from)) return true;
     // range: also products that only carry the CFS range as a tag ("Urban Deco Milan")
     return r.type === 'range' && (product.tags || []).some(t => has(t, r.from));
-  }).sort((a, b) => b.from.length - a.from.length);
+  }).sort((a, b) => (b.productType ? 1 : 0) - (a.productType ? 1 : 0) || b.from.length - a.from.length);   // a rule for one kind of product comes first
 }
 
 // keep the case of what was there: MILAN → MONACO, milan → monaco
@@ -89,6 +89,9 @@ function swapHandle(handle, rules) {
   for (const r of rules) out = out.split(`-${slug(r.from)}-`).join(`-${slug(r.to)}-`);
   return out.slice(1, -1);
 }
+
+/** The sheet's collection entry for a store collection title. The sheet says "Humz Milan White Marble"; the store says "Urban Deco Milan White Marble". */
+const collectionHit = (title, named = []) => named.find(n => [n.from, String(n.from).replace(/^humz\s+/i, 'Urban Deco ')].some(t => norm(t) === norm(title))) || null;
 
 const mentions = (text, rules) => rules.filter(r => has(text, r.from)).map(r => r.from);
 
@@ -121,4 +124,4 @@ function editBook(book, id, to) {
   return { ...book, rules, products };
 }
 
-module.exports = { expand, sameEntry, carry, editBook, parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };
+module.exports = { collectionHit, expand, sameEntry, carry, editBook, parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };

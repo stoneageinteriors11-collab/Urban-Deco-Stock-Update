@@ -187,6 +187,34 @@ const milan = () => ({
   const reused = renameCollections([{ title: 'Urban Deco Milan', status: 'new', ticked: true }], 'Urban Deco', book, [{ id: 'g', title: 'Urban Deco Monaco', handle: 'm', smart: false }]);
   assert.deepStrictEqual([reused[0].status, reused[0].existing.id, reused[0].ticked], ['exists', 'g', true]);
 
+  // the pilot layout: UDUK columns, no Brand column (Humz), range names, collection text
+  const pilot = [
+    { 'Product Id': 1, 'Range Name': 'Humz Milan White Marble', 'Product Name': 'Milan White Marble Dining Table', 'Shopify SKU': 'UD-1', 'UDUK Name': 'Abbey Court White Marble Dining Table', 'UDUK vShortDesc': 'The Abbey Court table.', 'UDUK Range Name': 'Abbey Court White Marble', 'UDUK tDescription': '<p>Abbey Court range</p>', 'UDUK tMetaTitle': 'Abbey Court White Marble | Urban Deco UK', 'UDUK vMetaDescription': 'Browse Abbey Court.' },
+    { 'Product Id': 2, 'Range Name': 'Humz Swivel Chairs', 'Product Name': 'Fixed Swivel Chair 6-8 Seater', 'Shopify SKU': 'UD-2', 'UDUK Name': 'Fixed Swivel Chair', 'UDUK vShortDesc': 'd', 'UDUK Range Name': 'Rotation Chairs', 'UDUK tDescription': '<p>Rotation</p>', 'UDUK tMetaTitle': 'Rotation', 'UDUK vMetaDescription': 'm' },
+    { 'Product Id': 3, 'Range Name': 'Humz Alpha', 'Product Name': 'Alpha Table with Arctic Grey Dining Chairs', 'Shopify SKU': 'UD-3', 'UDUK Name': 'Field View Table with North Gate Grey Dining Chairs', 'UDUK vShortDesc': 'd', 'UDUK Range Name': 'Field View', 'UDUK tDescription': '<p>F</p>', 'UDUK tMetaTitle': 'F', 'UDUK vMetaDescription': 'm' },
+    { 'Product Id': 4, 'Range Name': 'Humz Arctic', 'Product Name': 'Arctic Black Dining Table', 'Shopify SKU': 'UD-4', 'UDUK Name': 'Turnstone Row Black Dining Table', 'UDUK vShortDesc': 'd', 'UDUK Range Name': 'Turnstone Row', 'UDUK tDescription': '<p>T</p>', 'UDUK tMetaTitle': 'T', 'UDUK vMetaDescription': 'm' },
+  ];
+  assert(P.isProductSheet(pilot));
+  const ps = P.parseProductSheet(pilot);
+  assert.deepStrictEqual(ps.problems, []);
+  // a renamed range word is a rule; a generic word in a collection name ("Swivel") is not; a chair named like a range is its own rule
+  assert.deepStrictEqual(ps.rules.map(r => `${r.type}:${r.from}>${r.to}:${r.vendor}:${r.productType}`), ['range:Milan>Abbey Court:Urban Deco:', 'range:Alpha>Field View:Urban Deco:', 'range:Arctic>Turnstone Row:Urban Deco:', 'model:Arctic>North Gate:Urban Deco:chair']);
+  assert.deepStrictEqual([ps.collections.length, ps.ownText, ps.collections[0].from, ps.collections[0].seoTitle], [4, true, 'Humz Milan White Marble', 'Abbey Court White Marble | Urban Deco UK']);
+  // the chair rule wins on a chair, the range rule on the table
+  const arctic = N.rulesFor({ title: 'Arctic Grey Swivel Dining Chair', vendor: 'Urban Deco' }, ps.rules);
+  assert.strictEqual(N.swapText('Arctic Grey Swivel Dining Chair', arctic), 'North Gate Grey Swivel Dining Chair');
+  // the same word renamed two ways is reported once, with the rows
+  const twice = P.parseProductSheet([...pilot, { ...pilot[2], 'Product Id': 5, 'Shopify SKU': 'UD-5', 'UDUK Name': 'Field View Table with Turnstone Grey Dining Chairs' }]);
+  assert(twice.problems.length === 1 && /"Arctic" becomes "Turnstone" in row 6/.test(twice.problems[0]));
+  // the collection: the store calls it Urban Deco, the sheet Humz; the sheet's name, description and SEO text are used
+  const colSheet = { rules: ps.rules, collections: ps.collections };
+  const cp = planCollection({ title: 'Urban Deco Milan White Marble', handle: 'urban-deco-milan-white-marble', descriptionHtml: '<p>old</p>', seo: {}, rules: [] }, ps.rules, ps.collections);
+  assert.deepStrictEqual([cp.after.title, cp.after.handle, cp.after.descriptionHtml, cp.after.seo.title, cp.after.seo.description], ['Abbey Court White Marble', 'abbey-court-white-marble', '<p>Abbey Court range</p>', 'Abbey Court White Marble | Urban Deco UK', 'Browse Abbey Court.']);
+  assert.strictEqual(planCollection({ title: 'Abbey Court White Marble', handle: 'x', descriptionHtml: '', seo: {}, rules: [] }, ps.rules, ps.collections), null);
+  // a new import of that collection uses the sheet's name, and finds it when it is already in the store
+  const imp = renameCollections([{ title: 'Urban Deco Milan White Marble', status: 'new', ticked: true }], 'Urban Deco', { rules: ps.rules, collections: ps.collections }, [{ id: 'g9', title: 'Abbey Court White Marble', handle: 'a', smart: false }]);
+  assert.deepStrictEqual([imp[0].title, imp[0].status, imp[0].existing.id], ['Abbey Court White Marble', 'exists', 'g9']);
+
   // the saved list is split into parts and read back whole
   const meta = {};
   const shopGql = async (c, q, v) => {
@@ -195,9 +223,10 @@ const milan = () => ({
     return { shop: { id: 's', metafield: meta[key] && { value: meta[key] }, part: meta[key] && { value: meta[key] } } };
   };
   const big = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [i + 1, { title: 'T', description: 'x'.repeat(500) }]));
-  await store.saveBook(shopGql, {}, { rules, products: big, useSheetText: true });
+  const manyCollections = Array.from({ length: 120 }, (_, i) => ({ from: `Humz R${i}`, to: `N${i}`, descriptionHtml: 'd'.repeat(700), seoTitle: 't', seoDescription: 's' }));
+  await store.saveBook(shopGql, {}, { rules, products: big, collections: manyCollections, useSheetText: true });
   assert(Object.keys(meta).length > 2 && Object.values(meta).every(v => v.length < 65000));
   const back = await store.loadBook(shopGql, {});
-  assert.deepStrictEqual([back.products, back.rules, back.useSheetText], [big, rules, true]);
+  assert.deepStrictEqual([back.products, back.rules, back.useSheetText, back.collections], [big, rules, true, manyCollections]);
   console.log('rename tests passed');
 })().catch(e => { console.error(e); process.exit(1); });

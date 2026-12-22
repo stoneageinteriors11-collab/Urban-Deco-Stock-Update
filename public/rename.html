@@ -73,7 +73,7 @@
 
   <div class="card">
     <div class="card-title"><span class="step">1</span> Name list</div>
-    <p class="help">Upload the team's product sheet (<b>Product Id</b>, <b>Product Name</b>, <b>Shopify Name</b>, <b>Shopify Name vShortDesc</b>), or a short list with <b>Old name</b> and <b>New name</b>. Each upload adds to the saved list, and new imports from CFS use it automatically.</p>
+    <p class="help">Upload the team's product sheet (<b>Product Id</b>, <b>Product Name</b> and the new name and description: <b>Shopify Name</b> / <b>UDUK Name</b>; with <b>UDUK Range Name</b> and the collection text, the ranges are renamed too), or a short list with <b>Old name</b> and <b>New name</b>. Each upload adds to the saved list, and new imports from CFS use it automatically.</p>
     <div class="row">
       <input type="file" id="file" accept=".xlsx,.xls,.csv">
       <button class="btn" id="btnUpload">Upload</button>
@@ -143,7 +143,7 @@ async function stream(url, body, onEvent) {
 const log = (t, id = 'log') => { $(id).textContent += t + '\n'; };
 const plain = html => new DOMParser().parseFromString(String(html || '').replace(/<\/(p|li)>/g, '$& '), 'text/html').body.textContent.trim();
 let saved = [];
-const showBook = ({ rules, products, useSheetText }) => { saved = rules; $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products ? `<b>Saved list:</b> ${products} product(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map((r, i) => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b> <button data-edit="${i}" title="Change the new name">✎ Edit</button><button data-remove="${i}" title="Remove from the list">✕ Remove</button></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
+const showBook = ({ rules, products, collections = 0, useSheetText }) => { saved = rules; $('useSheet').checked = useSheetText; $('book').innerHTML = rules.length || products || collections ? `<b>Saved list:</b> ${products} product(s) · ${collections} collection(s) · ${rules.length} name(s) · titles from ${useSheetText ? 'the sheet' : 'templates'}<div class="chips">${rules.map((r, i) => `<span class="chip" title="${esc(r.type)}${r.vendor ? ', ' + esc(r.vendor) : ''}">${esc(r.from)} → <b>${esc(r.to)}</b> <button data-edit="${i}" title="Change the new name">✎ Edit</button><button data-remove="${i}" title="Remove from the list">✕ Remove</button></span>`).join('')}</div>` : '<p class="muted">No names saved yet.</p>'; };
 
 fetch('/api/rename/book').then(r => r.json()).then(j => (j.error ? ($('book').textContent = j.error) : showBook(j)));
 
@@ -163,7 +163,7 @@ $('btnUpload').onclick = async () => {
     const u = j.upload, at = new Date().toLocaleTimeString();
     if (!u) uploadSay(`✓ ${f.name} uploaded at ${at}.`, 'ok');
     else if (u.same === u.total) uploadSay(`✓ ${f.name} was already loaded: all ${u.total} ${u.unit}(s) are in the saved list. (${at})`, 'ok');
-    else uploadSay(`✓ ${f.name} loaded at ${at}: ${u.added} new, ${u.changed} updated, ${u.same} already there (${u.unit}s). Next: step 2, Show what will change.`, 'ok');
+    else uploadSay(`✓ ${f.name} loaded at ${at}: ${u.added} new, ${u.changed} updated, ${u.same} already there (${u.unit}s)${u.collections ? `, plus ${u.collections} collection(s)` : ''}. Next: step 2, Show what will change.`, 'ok');
   } catch (e) { uploadSay(`Upload failed: ${e.message}`, 'bad'); }
   $('btnUpload').disabled = false; $('btnUpload').textContent = 'Upload';
 };
@@ -207,7 +207,7 @@ const item = (attr, heading, lines, x) => `<div class="item"><label>${attr ? `<i
 function render() {
   const changes = c => !!(c.after || c.ruleChanges?.length);
   const cols = data.collections.map((c, i) => item(changes(c) ? `data-col="${i}" checked` : '', `Collection: ${esc(c.before.title)}`, [
-    ...(c.after ? [line('Name', esc(c.before.title), esc(c.after.title)), line('URL', `/${esc(c.before.handle)}`, `/${esc(c.after.handle)}`), line('SEO title', esc(c.before.seo?.title || '(none set)'), esc(c.after.seo.title))] : []),
+    ...(c.after ? [line('Name', esc(c.before.title), esc(c.after.title)), line('URL', `/${esc(c.before.handle)}`, `/${esc(c.after.handle)}`), line('SEO title', esc(c.before.seo?.title || '(none set)'), esc(c.after.seo.title)), line('SEO description', esc(c.before.seo?.description || '(none set)'), esc(c.after.seo.description)), line('Description', `<div class="text">${esc(plain(c.before.descriptionHtml)) || '(empty)'}</div>`, `<div class="text">${esc(plain(c.after.descriptionHtml))}</div>`)] : []),
     ...(c.ruleChanges || []).map(r => line('Condition', `Title ${esc(r.relation.toLowerCase().replace(/_/g, ' '))} "${esc(r.from)}"`, r.mode === 'add' ? `Keeps "${esc(r.from)}" and adds "${esc(r.to)}"` : `"${esc(r.to)}"`)),
   ], c));
   const prods = data.products.map((p, i) => item(`data-prod="${i}" ${p.problems.length ? '' : 'checked'}`, esc(p.before.title), [

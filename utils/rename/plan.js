@@ -107,7 +107,19 @@ function problemsIn(after, rules, oldTitle) {
 }
 
 /** Collections are renamed by range rules only. collection: { title, handle, descriptionHtml, seo, rules: [{column, condition}] } */
-function planCollection(c, book) {
+function planCollection(c, book, named = []) {
+  const res = planCollectionByWord(c, book);
+  const hit = N.collectionHit(c.title, named);
+  if (!hit) return res;
+  // the team's own range name, description and SEO text (a collection already carrying the new name is left)
+  const after = {
+    title: hit.to, handle: N.slug(hit.to), descriptionHtml: hit.descriptionHtml || c.descriptionHtml || '',
+    seo: { title: hit.seoTitle || `${hit.to} Furniture Collection`, description: hit.seoDescription || `Shop the ${hit.to} furniture collection.` },
+  };
+  return { rules: res?.rules || [], manual: res?.manual || [], titleRules: res?.titleRules || [], after, writer: 'sheet' };
+}
+
+function planCollectionByWord(c, book) {
   const rules = book.filter(r => r.type === 'range' && N.has(c.title, r.from)).sort((a, b) => b.from.length - a.from.length);
   const titleRules = (c.rules || []).filter(r => r.column === 'TITLE' && N.mentions(r.condition, book).length);
   if (!rules.length && !titleRules.length) return null;
