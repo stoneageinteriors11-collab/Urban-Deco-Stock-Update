@@ -59,8 +59,9 @@ async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [fa
         const code = String(x.code ?? '').trim();
         if (!code) continue;
         const row = items.get(code) || { code, codeOld: String(x.code_Old ?? '').trim(), name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '',
-          purchase: null, purchaseDiscount: null, rrp: null, rrpDiscount: null, priceSource: '' };
+          purchase: null, purchaseDiscount: null, rrp: null, rrpDiscount: null, priceSource: '', salesList: null };
         if (customer) row.customer = parsePrice(x.priceNet ?? x.priceGross);
+        else row.salesList = parsePrice(x.salesprice);
         // the four prices (whichever price mode carries them; the first one found is kept)
         for (const [key, field] of PRICE_FIELDS) if (row[key] === null) row[key] = parsePrice(x[field]);
         items.set(code, row);
@@ -70,7 +71,12 @@ async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [fa
       if (!d.data.length || seen >= d.total) break;
     }
   }
-  for (const row of items.values()) { const c = chooseRrp(row.rrp, row.rrpDiscount); row.list = c.price; row.priceSource = c.source; }
+  for (const row of items.values()) {
+    const c = chooseRrp(row.rrp, row.rrpDiscount);
+    row.list = c.price; row.priceSource = c.source;
+    // Richmond sent no RRP for this item: keep using its list price (salesprice) as before, and say so
+    if (row.list === null && row.salesList > 0) { row.list = row.salesList; row.priceSource = 'List price (no RRP sent)'; }
+  }
   return items;
 }
 
