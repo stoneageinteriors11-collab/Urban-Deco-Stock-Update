@@ -88,6 +88,7 @@
     <div class="row">
       <button class="btn" id="btnRun">Compare prices</button>
       <button class="btn secondary hidden" id="btnCsv">⬇ Download (CSV)</button>
+      <button class="btn secondary" id="btnRaw" title="Reads Richmond again and saves exactly what its API sent, for every item, as a JSON file">⬇ Download Richmond API response</button>
     </div>
     <div class="muted" id="status" style="margin-top:10px"></div>
     <div id="notes"></div>
@@ -108,7 +109,7 @@
 
   <div class="card hidden" id="actions">
     <div class="card-title"><span class="step">2</span> Update Shopify prices</div>
-    <p class="help">Tick the products with a <b>different price</b> in the table above (or the box in the table heading for all of them). Each ticked product's Shopify price is set to the <b>Richmond list price</b> shown in the table. Richmond's price is read again when you apply, and only the price changes (not compare-at price, stock or title).</p>
+    <p class="help">Tick the products with a <b>different price</b> in the table above (or the box in the table heading for all of them). Each ticked product's Shopify price is set to the <b>Price to use</b> shown in the table: Richmond's discount RRP when it has one (not 0), otherwise its RRP. Richmond's price is read again when you apply, and only the price changes (not compare-at price, stock or title).</p>
     <div class="row">
       <span class="muted" id="selCount"></span>
       <label class="chk"><input type="checkbox" id="dry" checked> Dry run (only checks, nothing changes)</label>
@@ -165,8 +166,8 @@ function render() {
       list.map(r => `<tr><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku) || '<span class="bad">none</span>'}</td><td>${product(r)}</td><td class="n">${gbp(r.shopify)}</td><td>${esc(r.reason)}</td></tr>`).join('')}</table>`;
     return;
   }
-  $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th><input type="checkbox" id="pickAll" title="Tick all products with a different price shown here"></th><th>Type</th><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Richmond list</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ list</th><th>Status</th></tr>${
-    list.map(r => `<tr><td>${r.status === 'Different' ? `<input type="checkbox" data-sku="${esc(r.sku)}" ${selected.has(r.sku) ? 'checked' : ''}>` : ''}</td><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.list)}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
+  $('table').innerHTML = !list.length ? '<p class="muted">No products to show.</p>' : `<table><tr><th><input type="checkbox" id="pickAll" title="Tick all products with a different price shown here"></th><th>Type</th><th>SKU</th><th>Product</th><th>Richmond code</th><th class="n">Purchase</th><th class="n">Purchase disc.</th><th class="n">RRP</th><th class="n">RRP disc.</th><th class="n">Price to use</th><th class="n">Richmond customer</th><th class="n">Shopify</th><th class="n">Difference</th><th class="n">Shopify ÷ price to use</th><th>Status</th></tr>${
+    list.map(r => `<tr><td>${r.status === 'Different' ? `<input type="checkbox" data-sku="${esc(r.sku)}" ${selected.has(r.sku) ? 'checked' : ''}>` : ''}</td><td><span class="tag ${r.kind}">${r.kind}</span></td><td>${esc(r.sku)}</td><td>${esc(r.title || r.name)}${r.kind === 'Variant' && r.variantTitle ? `<div class="muted">Variant: <b>${esc(r.variantTitle)}</b></div>` : ''}${r.title && r.name && r.title !== r.name ? `<div class="muted">${esc(r.name)}</div>` : ''}</td><td>${esc(r.code)}</td><td class="n">${gbp(r.purchase)}</td><td class="n">${gbp(r.purchaseDiscount)}</td><td class="n">${gbp(r.rrp)}</td><td class="n">${gbp(r.rrpDiscount)}</td><td class="n"><b>${gbp(r.list)}</b>${r.priceSource ? `<div class="muted">${esc(r.priceSource)}</div>` : ''}</td><td class="n">${gbp(r.customer)}</td><td class="n">${gbp(r.shopify)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="n">${r.ratio ?? ''}</td><td class="${esc(r.status.replace(/ /g, ''))} ${r.status}">${esc(r.status)}</td></tr>`).join('')}</table>`;
 }
 
 $('btnRun').onclick = async () => {
@@ -183,6 +184,15 @@ $('btnRun').onclick = async () => {
   $('btnRun').disabled = false;
 };
 $('show').onchange = $('find').oninput = draw;
+$('btnRaw').onclick = async () => {
+  $('btnRaw').disabled = true; $('status').textContent = 'Reading Richmond…';
+  try {
+    const done = await stream('/api/richmond/raw', {}, e => { if (e.type === 'status') $('status').textContent = e.message; });
+    $('status').textContent = `Richmond response saved: ${Object.entries(done.items).map(([k, n]) => `${n} items (${k})`).join(', ')}`;
+    window.location.href = '/api/richmond/raw/latest';
+  } catch (e) { $('status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  $('btnRaw').disabled = false;
+};
 
 // ticking products for a price update
 function counted() {
@@ -208,7 +218,7 @@ $('btnApply').onclick = async () => {
   const dryRun = $('dry').checked;
   const items = rows.filter(r => selected.has(r.sku) && r.status === 'Different').map(r => ({ variantId: r.shopifyId, productId: r.productId, sku: r.sku }));
   if (!items.length) return;
-  if (!dryRun && !confirm(`Change the price of ${items.length} product(s) in the live store to the Richmond list price?`)) return;
+  if (!dryRun && !confirm(`Change the price of ${items.length} product(s) in the live store to the Richmond price (discount RRP, else RRP)?`)) return;
   $('btnApply').disabled = true; $('log').textContent = ''; $('btnLog').classList.add('hidden');
   const results = [], undo = [];
   try {
@@ -221,7 +231,7 @@ $('btnApply').onclick = async () => {
   } catch (err) { say(`Stopped: ${err.message}`); }
   if (undo.length) save(`richmond-undo-${Date.now()}.json`, JSON.stringify({ entries: undo }), 'application/json');
   if (results.length) {
-    const head = ['SKU', 'Product', 'Price before', 'Price after (Richmond list)', 'Result', 'Details'];
+    const head = ['SKU', 'Product', 'Price before', 'Price after (Richmond RRP rule)', 'Result', 'Details'];
     runLog = '\ufeff' + [head, ...results.map(r => [r.sku, r.title, r.before, r.after, r.status, r.message])].map(r => r.map(cell).join(',')).join('\r\n');
     logName = `richmond-${dryRun ? 'dry-run' : 'update'}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
     $('btnLog').classList.remove('hidden'); save(logName, runLog, 'text/csv;charset=utf-8');
@@ -250,8 +260,8 @@ $('summary').onclick = e => {
 
 const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
 $('btnCsv').onclick = () => {
-  const head = ['Type', 'SKU', 'Shopify product', 'Variant', 'Richmond code', 'Richmond name', 'Richmond list price', 'Richmond customer price', 'Shopify price', 'Shopify compare-at', 'Difference', 'Shopify / list', 'Product status', 'Status', 'Reason'];
-  const body = rows.map(r => [r.kind, r.sku, r.title, r.variantTitle, r.code, r.name, r.list, r.customer, r.shopify, r.compareAt, r.diff, r.ratio, r.productStatus, r.status, r.reason]);
+  const head = ['Type', 'SKU', 'Shopify product', 'Variant', 'Richmond code', 'Richmond name', 'Richmond purchase price', 'Richmond purchase discount price', 'Richmond RRP', 'Richmond discount RRP', 'Price to use', 'Price source', 'Richmond customer price', 'Shopify price', 'Shopify compare-at', 'Difference', 'Shopify / price to use', 'Product status', 'Status', 'Reason'];
+  const body = rows.map(r => [r.kind, r.sku, r.title, r.variantTitle, r.code, r.name, r.purchase, r.purchaseDiscount, r.rrp, r.rrpDiscount, r.list, r.priceSource, r.customer, r.shopify, r.compareAt, r.diff, r.ratio, r.productStatus, r.status, r.reason]);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + [head, ...body].map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   a.download = `richmond-prices-${stamp.slice(0, 16).replace(/[:T]/g, '-')}.csv`; a.click();

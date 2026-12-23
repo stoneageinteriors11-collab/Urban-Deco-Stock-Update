@@ -5,6 +5,8 @@
  * Read-only: nothing is saved in Shopify. Only ACTIVE products are read, so drafts never appear.
  */
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const { _shared: S } = require('./brandsync');
 const R = require('../utils/richmondPrices');
 const { logRunError } = require('../utils/shopifyGql');
@@ -63,9 +65,29 @@ router.post('/compare', async (req, res) => {
   if (!res.writableEnded) res.end();
 });
 
+// ── Download the raw Richmond API response ────────────────────────────────────────────────────
+// POST /raw builds the file (progress by SSE), GET /raw/latest downloads it. One file, replaced each time.
+const RAW_FILE = path.join(__dirname, '..', 'uploads', 'richmond-raw', 'latest.json');
+router.post('/raw', async (req, res) => {
+  const { cfg, missing } = R.config();
+  if (missing.length) return res.status(400).json({ error: `Add ${missing.join(', ')} to the .env file (and to Render), then restart the app.` });
+  const { send, end } = sse(res);
+  try {
+    const raw = await R.fetchRaw(cfg, m => send({ type: 'status', message: m }));
+    fs.mkdirSync(path.dirname(RAW_FILE), { recursive: true });
+    fs.writeFileSync(RAW_FILE, JSON.stringify(raw));
+    send({ type: 'done', items: Object.fromEntries(Object.entries(raw.modes).map(([k, v]) => [k, v.length])), at: raw.fetchedAt });
+  } catch (e) { logRunError('richmond: raw response', {}, e); send({ type: 'error', message: e.message }); }
+  end();
+});
+router.get('/raw/latest', (req, res) => {
+  if (!fs.existsSync(RAW_FILE)) return res.status(404).json({ error: 'Nothing downloaded yet' });
+  res.setHeader('Content-Disposition', `attachment; filename="richmond-api-response-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json"`);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  fs.createReadStream(RAW_FILE).pipe(res);
+});
+
 // ── Update prices: Shopify price = Richmond's current list price ──────────────────────────────
-const fs = require('fs');
-const path = require('path');
 const Q_VARIANTS = `query currentPrices($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id sku price product { id title status } } } }`;
 const M_PRICE = `mutation setPrice($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $productId, variants: $variants) {
   productVariants { id price } userErrors { field message } } }`;
@@ -106,7 +128,7 @@ router.post('/apply', async (req, res) => {
   try {
     const client = S.graphqlClient();
     send({ type: 'status', message: 'Reading Richmond prices again…' });
-    const richmond = await R.fetchRichmond(cfg, m => send({ type: 'status', message: m }), undefined, [false]);
+    const richmond = await R.fetchRichmond(cfg, m => send({ type: 'status', message: m }));
     const target = R.bySku(richmond, R.skuByCode(await R.fetchFeed()));
     const current = new Map();
     for (let i = 0; i < items.length; i += 50) {
@@ -121,7 +143,7 @@ router.post('/apply', async (req, res) => {
         if (!now) { row.status = 'skipped'; row.message = 'The variant no longer exists in Shopify'; }
         else if (now.sku !== it.sku) { row.status = 'skipped'; row.message = `The SKU in Shopify is now ${now.sku}`; }
         else if (now.product.status !== 'ACTIVE') { row.status = 'skipped'; row.message = 'The product is not active any more'; }
-        else if (!r || !(r.list > 0)) { row.status = 'skipped'; row.message = 'Richmond has no price for it now'; }
+        else if (!r || !(r.list > 0)) { row.status = 'skipped'; row.message = 'Richmond has no RRP for it now'; }
         else {
           row.after = fixed(r.list);
           if (Number(now.price) === Number(row.after)) { row.status = 'skipped'; row.message = `Already £${row.after}`; }

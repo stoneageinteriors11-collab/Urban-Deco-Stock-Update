@@ -12,14 +12,31 @@ const codeToSku = R.skuByCode([
 ]);
 assert.deepStrictEqual([...codeToSku], [['210238', 'UD-600727'], ['300', 'UD-5-77']]);
 
+// the price Shopify gets: discount RRP when it is there and not 0, otherwise the RRP
+assert.deepStrictEqual(R.chooseRrp(435, 260), { price: 260, source: 'Discount RRP' });
+assert.deepStrictEqual(R.chooseRrp(435, 0), { price: 435, source: 'RRP' });
+assert.deepStrictEqual(R.chooseRrp(435, null), { price: 435, source: 'RRP' });
+assert.deepStrictEqual(R.chooseRrp(435, undefined), { price: 435, source: 'RRP' });
+assert.deepStrictEqual(R.chooseRrp(null, null), { price: null, source: '' });
+
 (async () => {
+  // item 210432 as Richmond sends it
+  const one = { get: async () => ({ status: 200, data: { total: 1, errors: [], data: [{ code: 210432, name: 'X', localCurrencyPrice: '£200.00', localCurrencyDiscountPrice: '£120.00', localCurrencyRetailPrice: '£435.00', localCurrencyDiscountRetailPrice: '£260.00' }] } }) };
+  const r1 = (await R.fetchRichmond({ token: 't', customerId: 'c', userId: 'u' }, () => {}, one)).get('210432');
+  assert.deepStrictEqual([r1.purchase, r1.purchaseDiscount, r1.rrp, r1.rrpDiscount, r1.list, r1.priceSource], [200, 120, 435, 260, 260, 'Discount RRP']);
+  const none = { get: async () => ({ status: 200, data: { total: 1, errors: [], data: [{ code: 210432, localCurrencyRetailPrice: '£435.00', localCurrencyDiscountRetailPrice: '£0.00' }] } }) };
+  const r2 = (await R.fetchRichmond({ token: 't', customerId: 'c', userId: 'u' }, () => {}, none)).get('210432');
+  assert.deepStrictEqual([r2.list, r2.priceSource], [435, 'RRP']);
+  const raw = await R.fetchRaw({ token: 't', customerId: 'c', userId: 'u' }, () => {}, one);
+  assert.deepStrictEqual([raw.modes.listPrices.length, raw.modes.customerPrices.length], [1, 1]);
+  assert.strictEqual(raw.modes.listPrices[0].localCurrencyRetailPrice, '£435.00');
   // fetch: pages until total, both price modes; "£" text becomes a number
   const calls = [];
   const http = { get: async (url) => {
     const u = new URL(url), customer = u.searchParams.get('showCustomerPrice') === 'true', page = Number(u.searchParams.get('page'));
     calls.push([customer, page]);
     assert.strictEqual(u.searchParams.get('pageSize'), '250');
-    const item = (code, list, net) => ({ code, name: `Item ${code}`, salesprice: `£  ${list}`, priceNet: customer ? net : null, eanCode: 1 });
+    const item = (code, list, net) => ({ code, name: `Item ${code}`, localCurrencyPrice: '£100.00', localCurrencyDiscountPrice: '£60.00', localCurrencyRetailPrice: `£${list}.00`, localCurrencyDiscountRetailPrice: 0, priceNet: customer ? net : null, eanCode: 1 });
     return { status: 200, data: { total: 3, errors: [], data: page === 1 ? [item(210238, 975, 490), item(300, 100, 50)] : [item(404, 10, 5)] } };
   } };
   const richmond = await R.fetchRichmond({ token: 't', customerId: 'c', userId: 'u' }, () => {}, http);

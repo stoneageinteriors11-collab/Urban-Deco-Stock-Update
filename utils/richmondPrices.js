@@ -11,6 +11,9 @@ const axios = require('axios');
 const API = 'https://myrichmond.enterboost.app/connectors/EnterBoostRichmond/datasource/spMyRichmondItemslist/query';
 const FEED = 'https://www.choicefurnituresuperstore.co.uk/productVariantStockJsonCFS.php?brandId=212';
 const PAGE = 250, MAX_PAGES = 40;
+// Richmond's four prices: purchase (what we pay) and RRP (the shop price), each with its discounted version
+const PRICE_FIELDS = [['purchase', 'localCurrencyPrice'], ['purchaseDiscount', 'localCurrencyDiscountPrice'],
+  ['rrp', 'localCurrencyRetailPrice'], ['rrpDiscount', 'localCurrencyDiscountRetailPrice']];
 
 /** "£  2595" → 2595 · "£ 1,249.50" → 1249.5 · anything else → null */
 function parsePrice(v) {
@@ -35,7 +38,17 @@ async function fetchPage(cfg, page, customer, http) {
   return d;
 }
 
-/** Every item, both price modes → Map(code → { code, name, list, customer, ean }) */
+/**
+ * The price Shopify should use: the discount RRP (localCurrencyDiscountRetailPrice) when it is there and not 0,
+ * otherwise the RRP (localCurrencyRetailPrice). Nothing when Richmond sends neither.
+ */
+function chooseRrp(rrp, rrpDiscount) {
+  if (rrpDiscount !== null && rrpDiscount !== undefined && rrpDiscount > 0) return { price: rrpDiscount, source: 'Discount RRP' };
+  if (rrp !== null && rrp !== undefined && rrp > 0) return { price: rrp, source: 'RRP' };
+  return { price: null, source: '' };
+}
+
+/** Every item, both price modes → Map(code → { code, name, list (= the price to use), customer, ean, purchase, purchaseDiscount, rrp, rrpDiscount, priceSource }) */
 async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [false, true]) {
   const items = new Map();
   for (const customer of modes) {
@@ -45,9 +58,11 @@ async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [fa
       for (const x of d.data) {
         const code = String(x.code ?? '').trim();
         if (!code) continue;
-        const row = items.get(code) || { code, codeOld: String(x.code_Old ?? '').trim(), name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '' };
-        if (!customer) row.list = parsePrice(x.salesprice);
-        else row.customer = parsePrice(x.priceNet ?? x.priceGross);
+        const row = items.get(code) || { code, codeOld: String(x.code_Old ?? '').trim(), name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '',
+          purchase: null, purchaseDiscount: null, rrp: null, rrpDiscount: null, priceSource: '' };
+        if (customer) row.customer = parsePrice(x.priceNet ?? x.priceGross);
+        // the four prices (whichever price mode carries them; the first one found is kept)
+        for (const [key, field] of PRICE_FIELDS) if (row[key] === null) row[key] = parsePrice(x[field]);
         items.set(code, row);
       }
       seen += d.data.length;
@@ -55,7 +70,24 @@ async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [fa
       if (!d.data.length || seen >= d.total) break;
     }
   }
+  for (const row of items.values()) { const c = chooseRrp(row.rrp, row.rrpDiscount); row.list = c.price; row.priceSource = c.source; }
   return items;
+}
+
+/** The raw API answer for every item, both price modes (for the "Download Richmond API response" button) */
+async function fetchRaw(cfg, progress = () => {}, http = axios, modes = [false, true]) {
+  const out = { fetchedAt: new Date().toISOString(), modes: {} };
+  for (const customer of modes) {
+    const all = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const d = await fetchPage(cfg, page, customer, http);
+      all.push(...d.data);
+      progress(`Richmond ${customer ? 'customer' : 'list'} response: ${Math.min(all.length, d.total)} of ${d.total} items`);
+      if (!d.data.length || all.length >= d.total) break;
+    }
+    out.modes[customer ? 'customerPrices' : 'listPrices'] = all;
+  }
+  return out;
 }
 
 async function fetchFeed(http = axios) {
@@ -101,7 +133,8 @@ function compare(richmond, codeToSku, shopify, noSku = []) {
   for (const r of richmond.values()) {
     const sku = resolved.get(r.code) || '';
     const s = sku ? shopify.get(sku) : null;
-    const row = { code: r.code, name: r.name, sku, kind: kindOf(sku), list: money(r.list), customer: money(r.customer), shopify: null, diff: null, ratio: null, title: '', status: '' };
+    const row = { code: r.code, name: r.name, sku, kind: kindOf(sku), list: money(r.list), customer: money(r.customer),
+      purchase: money(r.purchase), purchaseDiscount: money(r.purchaseDiscount), rrp: money(r.rrp), rrpDiscount: money(r.rrpDiscount), priceSource: r.priceSource || '', shopify: null, diff: null, ratio: null, title: '', status: '' };
     if (s) { used.add(sku); Object.assign(row, { shopify: money(s.price), compareAt: s.compareAt, title: s.title, variantTitle: s.variantTitle || '', productStatus: s.status, shopifyId: s.id, productId: s.productId }); }
     if (!sku) row.status = 'Not in the CFS feed';
     else if (!s) row.status = 'Not in Shopify';
@@ -133,4 +166,4 @@ function compare(richmond, codeToSku, shopify, noSku = []) {
   return { rows, summary };
 }
 
-module.exports = { parsePrice, config, fetchRichmond, fetchFeed, skuByCode, bySku, compare };
+module.exports = { parsePrice, chooseRrp, config, fetchRichmond, fetchRaw, fetchFeed, skuByCode, bySku, compare };
