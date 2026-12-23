@@ -33,6 +33,8 @@ function renameCollections(collections, vendor, book, store = []) {
     if (hit) {
       c.handleTitle = hit.to;                       // the URL is made from the name without "Urban Deco"
       c.title = N.brandPrefix(c.title) + hit.to;
+      c.descriptionHtml = hit.descriptionHtml || '';
+      c.seo = { title: hit.seoTitle || `${hit.to} Furniture | Urban Deco UK`, description: hit.seoDescription || `Explore ${hit.to}. Compare the available designs.` };
       // an existing collection counts with or without the "Urban Deco" start of its admin title
       const bare = t => N.norm(String(t).replace(/^urban deco\s+/i, ''));
       const exists = store.find(x => bare(x.title) === bare(c.title));
@@ -41,7 +43,13 @@ function renameCollections(collections, vendor, book, store = []) {
     }
     const rules = book.rules.filter(r => r.type === 'range' && (!r.vendor || N.norm(N.storeVendor(r.vendor)) === N.norm(vendor)) && N.has(c.title, r.from));
     if (!rules.length) continue;
+    const pre = N.brandPrefix(c.title);
     c.title = N.swapText(c.title, rules);
+    if (c.kind === 'range') {   // no line in the sheet: URL and SEO use the name without "Urban Deco"
+      const bare = pre ? c.title.replace(/^(urban deco|humz)\s+/i, '') : c.title;
+      c.handleTitle = bare;
+      c.seo = { title: `${bare} Furniture | Urban Deco UK`, description: `Explore ${bare}. Compare the available designs.` };
+    }
     const ex = store.find(x => N.norm(x.title) === N.norm(c.title));
     // as planCollections does for any existing collection: products are added by hand only to a manual one
     if (ex) Object.assign(c, { status: 'exists', existing: { id: ex.id, title: ex.title, handle: ex.handle, smart: !!ex.smart }, smart: !!ex.smart, near: undefined, ticked: !ex.smart });

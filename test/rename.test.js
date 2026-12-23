@@ -270,3 +270,11 @@ const milan = () => ({
   assert.strictEqual(N.brandPrefix('Fern Gate'), '');
   console.log('collection prefix tests passed');
 }
+
+// ── new range with no line in the sheet: prefixed title, plain URL and SEO ──
+{
+  const book = { rules: [{ type: 'range', from: 'Amoura', to: 'Fern Gate', vendor: 'Urban Deco', productType: '' }], collections: [] };
+  const [c] = renameCollections([{ title: 'Urban Deco Amoura Beige Marble', kind: 'range', status: 'new' }], 'Urban Deco', book, []);
+  assert.deepStrictEqual([c.title, c.handleTitle, c.seo.title], ['Urban Deco Fern Gate Beige Marble', 'Fern Gate Beige Marble', 'Fern Gate Beige Marble Furniture | Urban Deco UK']);
+  console.log('import collection SEO tests passed');
+}

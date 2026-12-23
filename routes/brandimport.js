@@ -692,6 +692,8 @@ router.post('/collections/rename', async (req, res) => {
 function collectionInput(c, vendor, runId, sortOrder = null) {
   const input = { title: c.title, handle: B.handleize(c.handleTitle || c.title),
     metafields: [{ ...B.IMPORT_MF, type: 'json', value: JSON.stringify({ runId, at: new Date().toISOString(), vendor, kind: c.kind, key: c.key }) }] };
+  if (c.descriptionHtml) input.descriptionHtml = c.descriptionHtml;
+  if (c.seo) input.seo = c.seo;
   if (sortOrder != null) input.metafields.push({ ...B.SORT_MF, value: String(sortOrder) }, { ...B.BRAND_MF, value: B.COLLECTION_BRAND });
   if (c.smart) {
     const rules = (c.rule?.tags || [c.title]).map(tag => ({ column: 'TAG', relation: 'EQUALS', condition: tag }));
