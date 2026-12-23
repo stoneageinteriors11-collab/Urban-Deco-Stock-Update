@@ -22,3 +22,15 @@ jobs:
             --fail-with-body
         env:
           RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+
+      # Runs only after the stock sync step succeeded. Dry run (changes nothing) until the
+      # repository variable CATALOG_LIVE is set to "true" (Settings > Secrets and variables > Actions > Variables).
+      - name: Remove and import new Urban Deco products
+        run: |
+          curl -v -X POST "${{ secrets.RENDER_APP_URL }}/api/catalog/scheduled-update" \
+            -H "Content-Type: application/json" \
+            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
+            -d '{"dryRun": ${{ vars.CATALOG_LIVE == 'true' && 'false' || 'true' }}}' \
+            --max-time 7200 \
+            --no-buffer \
+            --fail-with-body

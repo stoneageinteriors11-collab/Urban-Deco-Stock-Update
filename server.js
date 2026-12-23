@@ -43,6 +43,7 @@ app.use('/api/default-colours', require('./routes/defaultcolours'));
 app.use('/api/store-health', require('./routes/storehealth'));
 app.use('/api/rename', require('./routes/rename'));
 app.use('/api/richmond', require('./routes/richmondprice'));
+app.use('/api/catalog', require('./routes/catalog'));
 
 // ── Health check ──────────────────────────────────────────────────────────────
 app.get('/health', (req, res) => res.json({ status: 'ok', time: new Date().toISOString() }));
