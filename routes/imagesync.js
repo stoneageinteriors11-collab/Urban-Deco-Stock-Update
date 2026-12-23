@@ -285,9 +285,14 @@ function parseGalleryFile(buf, name) {
   }
   return { products: galleryRowsToProducts(rows, what), generated: (name.match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})/) || []).slice(1).join('-') || null };
 }
+// "Use the uploaded file instead of the live feed" — a tick on the page; switches itself off after 24 hours
+// so an old file is not used by accident (the scheduled catalog update reads this feed too).
+const PREFER_MS = 24 * 60 * 60 * 1000;
+const preferActive = j => !!(j && j.preferUploadedAt && Date.now() - new Date(j.preferUploadedAt).getTime() < PREFER_MS);
 function uploadedFeedInfo() {
   const j = readJson(UPLOADED_FEED);
-  return j ? { name: j.name, uploadedAt: j.uploadedAt, generated: j.generated, total: j.products.length } : null;
+  return j ? { name: j.name, uploadedAt: j.uploadedAt, generated: j.generated, total: j.products.length,
+    prefer: preferActive(j), preferUntil: preferActive(j) ? new Date(new Date(j.preferUploadedAt).getTime() + PREFER_MS).toISOString() : null } : null;
 }
 async function readUploadedFeed() {
   const j = readJson(UPLOADED_FEED);
@@ -297,7 +302,13 @@ async function readUploadedFeed() {
 async function getFeed(force = false) {
   if (!force && feedCache && Date.now() - feedCache.at < FEED_TTL_MS) return feedCache;
   let got, source, jsonProblem = null;
-  try { got = await readJsonFeed(); source = 'JSON feed'; }
+  const up = readJson(UPLOADED_FEED);
+  try {
+    if (preferActive(up) && up.products?.length) {
+      got = await readUploadedFeed();
+      source = `uploaded file "${got.name}"${got.generated ? ` (dated ${got.generated})` : ''} — used instead of the live feed because you ticked it`;
+    } else { got = await readJsonFeed(); source = 'JSON feed'; }
+  }
   catch (e) {
     jsonProblem = e.message;
     console.warn(`  ⚠ CFS image JSON feed unusable (${jsonProblem}) — using the CSV export instead`);
@@ -512,6 +523,14 @@ router.post('/feed/upload', (req, res) => {
       res.json({ ok: true, uploadedFeed: uploadedFeedInfo() });
     } catch (e) { res.status(400).json({ error: e.message }); }
   });
+});
+router.post('/feed/prefer', (req, res) => {
+  const j = readJson(UPLOADED_FEED);
+  if (!j?.products?.length) return res.status(400).json({ error: 'Upload the gallery file first' });
+  if (req.body?.on === true) j.preferUploadedAt = new Date().toISOString(); else delete j.preferUploadedAt;
+  writeJson(UPLOADED_FEED, j);
+  feedCache = null;   // next dry run reads the feed again
+  res.json({ ok: true, uploadedFeed: uploadedFeedInfo() });
 });
 router.get('/feed/info', (req, res) => res.json({ uploadedFeed: uploadedFeedInfo(), feedSource: feedCache?.source || null }));
 router.post('/feed/clear', (req, res) => {

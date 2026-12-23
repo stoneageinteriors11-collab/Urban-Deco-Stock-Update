@@ -66,6 +66,14 @@ const sample = fs.readFileSync(path.join(__dirname, 'gallery-sample.txt'));
     ev = await call('POST', '/dry-run', { limit: 5, refreshFeed: true });
     assert(ev.some(e => e.type === 'status' && /CFS photos from: JSON feed/.test(e.message)), JSON.stringify(ev.filter(e => e.type === 'status')));
 
+    // 5b. "use the uploaded file instead" tick: live feed is up but the uploaded file wins until untick
+    j = await call('POST', '/feed/prefer', { on: true }); assert(j.ok && j.uploadedFeed.prefer === true, JSON.stringify(j));
+    ev = await call('POST', '/dry-run', { limit: 5, refreshFeed: true });
+    assert(ev.some(e => e.type === 'status' && /uploaded file "gallery.xlsx".*because you ticked it/.test(e.message)), JSON.stringify(ev.filter(e => e.type === 'status')));
+    j = await call('POST', '/feed/prefer', { on: false }); assert.strictEqual(j.uploadedFeed.prefer, false);
+    ev = await call('POST', '/dry-run', { limit: 5, refreshFeed: true });
+    assert(ev.some(e => e.type === 'status' && /CFS photos from: JSON feed/.test(e.message)));
+
     // 6. remove
     j = await call('POST', '/feed/clear'); assert.strictEqual(j.uploadedFeed, null);
     assert.strictEqual((await call('GET', '/feed/info')).uploadedFeed, null);

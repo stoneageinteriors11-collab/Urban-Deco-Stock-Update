@@ -129,6 +129,7 @@
         <button class="btn secondary" id="btnFeedUpload" type="button">Upload</button>
         <button class="btn secondary hidden" id="btnFeedClear" type="button">Remove file</button>
       </div>
+      <label class="chk hidden" id="feedPreferRow" style="margin:8px 0 0" title="Dry runs read the uploaded file and ignore the live CFS photo feed. Switches itself off after 24 hours."><input type="checkbox" id="feedPrefer"> Use the uploaded file instead of the live CFS feed <span class="help" style="margin:0">(for when the live feed is behind; switches off by itself after 24 hours)</span></label>
       <div class="help" id="feedInfo" style="margin:6px 0 0">No backup file uploaded.</div>
     </div>
     <textarea id="tokens" placeholder="milan-dining-table-white-marble-sizes-available"></textarea>
@@ -360,7 +361,17 @@ function showFeedInfo(u) {
     ? `In use if the CFS feed is down: <b>${esc(u.name)}</b> — ${u.total.toLocaleString()} products${u.generated ? `, dated ${esc(u.generated)}` : ''}, uploaded ${new Date(u.uploadedAt).toLocaleString()}. <span style="color:var(--warning)">The server forgets it after a restart — upload again if dry runs say the feed is unavailable.</span>`
     : `No backup file uploaded. If the CFS photo feed is down, download the gallery CSV from <a href="${GALLERY_CSV_URL}" target="_blank" rel="noopener">${GALLERY_CSV_URL}</a> while logged in to the CFS admin (an account allowed to download it), then upload it here.`;
   $('btnFeedClear').classList.toggle('hidden', !u);
+  $('feedPreferRow').classList.toggle('hidden', !u);
+  $('feedPrefer').checked = !!(u && u.prefer);
+  if (u && u.prefer) $('feedInfo').innerHTML = `<b style="color:var(--warning)">Dry runs use this file, not the live CFS feed</b> (until ${new Date(u.preferUntil).toLocaleString()}): <b>${esc(u.name)}</b> — ${u.total.toLocaleString()} products${u.generated ? `, dated ${esc(u.generated)}` : ''}.`;
 }
+$('feedPrefer').onchange = async e => {
+  try {
+    const j = await (await fetch(API + '/feed/prefer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: e.target.checked }) })).json();
+    if (j.error) throw new Error(j.error);
+    showFeedInfo(j.uploadedFeed); invalidateBackup();
+  } catch (err) { alert(err.message); e.target.checked = !e.target.checked; }
+};
 (async () => { try { showFeedInfo((await (await fetch(API + '/feed/info')).json()).uploadedFeed); } catch (_) {} })();
 $('btnFeedUpload').onclick = async () => {
   const f = $('feedFile').files[0];
