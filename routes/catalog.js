@@ -24,6 +24,25 @@ const MAX_DRAFT = () => Number(process.env.CATALOG_MAX_DRAFT) || 20;       // pr
 const MAX_CREATE = () => Number(process.env.CATALOG_MAX_CREATE) || 60;     // products created in one run (the rest next run)
 const UD_BRAND_ID = () => Number(process.env.URBAN_DECO_BRAND_ID) || 215;  // CFS brand id of Urban Deco (Humz)
 const REMOVABLE = new Set(['orphaned', 'cfs-inactive']);
+const { _shared: S } = require('./brandsync');
+const nameStore = require('../utils/rename/store');
+
+const esc = t => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** New names that still look un-renamed: "Humz …", or an old range name from the name book that is still in the title */
+function findUnrenamed(items, names = []) {
+  const out = [];
+  for (const it of items) {
+    const t = String(it.title || '');
+    let why = '';
+    if (/\bhumz\b/i.test(t)) why = 'still has "Humz" in the name';
+    else for (const n of names) {
+      if (!n.from || !n.to || n.from.length < 4) continue;
+      if (new RegExp(`(^|[^a-z0-9])${esc(n.from)}([^a-z0-9]|$)`, 'i').test(t) && !new RegExp(esc(n.to), 'i').test(t)) { why = `still has the old name "${n.from}" (should be "${n.to}")`; break; }
+    }
+    if (why) out.push({ kind: it.kind, title: t, why });
+  }
+  return out;
+}
 
 let running = false;
 let latest = null;
@@ -103,7 +122,7 @@ async function removeJob(base, secret, dryRun) {
 }
 
 async function importJob(base, secret, dryRun) {
-  const out = { ran: true, planned: 0, toCreate: 0, collections: { created: 0 }, created: 0, photoProblems: 0, activated: 0, published: 0, failed: 0, skipped: 0, notes: [], products: [] };
+  const out = { ran: true, planned: 0, toCreate: 0, collections: { created: 0 }, created: 0, photoProblems: 0, activated: 0, published: 0, failed: 0, skipped: 0, notes: [], products: [], unrenamed: [] };
   const brandId = UD_BRAND_ID();
   const loaded = await postSse(base, '/api/brand-import/load', { brandId }, secret);
   const sessionId = loaded.sessionId;
@@ -121,12 +140,12 @@ async function importJob(base, secret, dryRun) {
 
   // collections first, like the page (products made afterwards join the manual ones)
   const keys = (planned.collections || []).filter(c => c.ticked && c.status !== 'created').map(c => c.key);
-  const madeCollections = [];
+  const madeCollections = [], madeNames = [];
   if (keys.length) {
     await postSse(base, '/api/brand-import/collections', { sessionId, keys, overrides: {}, dryRun }, secret, ev => {
       if (ev.type === 'collection') {
         if (ev.status === 'error') out.failed++;
-        else if (ev.collectionId) { madeCollections.push(ev.collectionId); out.collections.created++; }
+        else if (ev.collectionId) { madeCollections.push(ev.collectionId); out.collections.created++; madeNames.push({ kind: 'collection', title: ev.title }); }
         else if (dryRun && ev.status === 'dry_run') out.collections.created++;
       }
     });
@@ -136,12 +155,17 @@ async function importJob(base, secret, dryRun) {
   await postSse(base, '/api/brand-import/create', { sessionId, handles, dryRun, parallel: 5, skipWhiteBg: true, skipNonSquare: true }, secret, ev => {
     if (ev.type !== 'product') return;
     out.products.push({ handle: ev.handle, title: ev.title, status: ev.status, message: ev.message });
+    if (ev.title && /^(created|created_photo_problem|dry_run)$/.test(ev.status)) madeNames.push({ kind: 'product', title: ev.title });
     if (ev.status === 'created') { out.created++; if (ev.productId) madeProducts.push(ev.productId); }
     else if (ev.status === 'created_photo_problem') { out.created++; out.photoProblems++; }
     else if (ev.status === 'dry_run') out.created++;
     else if (ev.status === 'skipped') out.skipped++;
     else if (ev.status === 'error') out.failed++;
   });
+  // a name that still looks un-renamed is reported (the book is read again, so what the run really used is checked)
+  try { out.unrenamed = findUnrenamed(madeNames, (await nameStore.loadBook(S.gql, S.graphqlClient())).names); }
+  catch (e) { out.notes.push(`Could not check the new names against the name book: ${e.message}`); }
+  if (out.unrenamed.length) out.notes.push(`${out.unrenamed.length} new name(s) look un-renamed — see the log`);
   if (dryRun) return out;
 
   if (madeProducts.length) {   // only products whose photos are fine; the route also refuses a product with no photos
@@ -192,6 +216,7 @@ router.get('/download-log', (req, res) => {
   for (const p of latest.remove?.products || []) rows.push(['remove', p.handle, p.title, p.status, (p.kinds || []).join(' + ')]);
   for (const p of latest.remove?.partial || []) rows.push(['remove', p.handle, p.title, 'left_for_staff', `${p.badVariants} of ${p.liveVariants} live variants missing in CFS`]);
   for (const p of latest.import?.products || []) rows.push(['import', p.handle, p.title, p.status, p.message]);
+  for (const u of latest.import?.unrenamed || []) rows.push(['import', '', u.title, 'check_name', `${u.kind}: ${u.why}`]);
   for (const n of latest.import?.notes || []) rows.push(['import', '', '', 'note', n]);
   if (latest.remove?.skippedReason) rows.push(['remove', '', '', 'not_run', latest.remove.skippedReason]);
   if (latest.remove?.error) rows.push(['remove', '', '', 'error', latest.remove.error]);
@@ -203,3 +228,4 @@ router.get('/download-log', (req, res) => {
 
 module.exports = router;
 module.exports._pickRemovals = pickRemovals;
+module.exports._findUnrenamed = findUnrenamed;

@@ -14,4 +14,14 @@ const { draft, partial } = _pickRemovals([
 assert.deepStrictEqual(draft.map(d => d.handle).sort(), ['a', 'd']);
 assert.deepStrictEqual(partial.map(p => p.handle), ['b']);
 assert.strictEqual(partial[0].badVariants, 1);
+const { _findUnrenamed } = require('../routes/catalog');
+const names = [{ from: 'Antoinette', to: 'Chantelle' }, { from: 'Mirage', to: 'Starlight Walk' }];
+const bad = _findUnrenamed([
+  { kind: 'product', title: 'Humz Corner Bench' },
+  { kind: 'product', title: 'Mirage Console Table' },
+  { kind: 'product', title: 'Starlight Walk Console Table' },
+  { kind: 'collection', title: 'Urban Deco Chantelle Bedroom' },
+  { kind: 'collection', title: 'Urban Deco Mirage Marble and Chrome' },
+], names);
+assert.deepStrictEqual(bad.map(b => b.title), ['Humz Corner Bench', 'Mirage Console Table', 'Urban Deco Mirage Marble and Chrome']);
 console.log('catalogUpdate tests passed');
