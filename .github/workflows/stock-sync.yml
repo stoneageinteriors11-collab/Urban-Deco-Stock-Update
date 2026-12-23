@@ -11,26 +11,20 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Trigger scheduled sync
         run: |
-          curl -v -X POST "${{ secrets.RENDER_APP_URL }}/api/stock/scheduled-sync" \
-            -H "Content-Type: application/json" \
-            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
-            -d "{}" \
-            --max-time 7200 \
-            --no-buffer \
-            --fail-with-body
+          bash .github/scripts/call-render.sh /api/stock/scheduled-sync '{}'
         env:
           RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
 
       # Runs only after the stock sync step succeeded. Dry run (changes nothing) until the
       # repository variable CATALOG_LIVE is set to "true" (Settings > Secrets and variables > Actions > Variables).
       - name: Remove and import new Urban Deco products
         run: |
-          curl -v -X POST "${{ secrets.RENDER_APP_URL }}/api/catalog/scheduled-update" \
-            -H "Content-Type: application/json" \
-            -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
-            -d '{"dryRun": ${{ vars.CATALOG_LIVE == 'true' && 'false' || 'true' }}}' \
-            --max-time 7200 \
-            --no-buffer \
-            --fail-with-body
+          bash .github/scripts/call-render.sh /api/catalog/scheduled-update '{"dryRun": ${{ vars.CATALOG_LIVE == 'true' && 'false' || 'true' }}}'
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
