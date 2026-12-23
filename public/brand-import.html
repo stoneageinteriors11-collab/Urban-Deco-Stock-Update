@@ -223,7 +223,7 @@ table.vt tr.rep td{background:rgba(239,68,68,.12)}
     <h3 style="margin-top:16px;font-size:14px">Collections created by imports</h3>
     <div class="row" style="margin-top:6px">
       <button class="btn secondary" onclick="loadCreatedCollections()">↻ Load</button>
-      <label class="chk"><input type="checkbox" id="pubAll" onchange="document.querySelectorAll('.pubSel').forEach(c=>c.checked=this.checked)"> Select all</label>
+      <label class="chk"><input type="checkbox" id="pubAll" onchange="document.querySelectorAll('.pubSel').forEach(c=>c.checked=this.checked&&!c.dataset.pub)"> Select all not yet published</label>
       <label class="chk"><input type="checkbox" id="pubDry" checked> Dry run</label>
       <button class="btn" onclick="runPublish()">Publish selected collections</button>
     </div>
@@ -834,15 +834,16 @@ async function loadCreatedCollections() {
   try {
     const r = await fetch(`${API}/created-collections?brandId=${id || ''}`); const j = await r.json(); if (!r.ok) throw new Error(j.error);
     $('pubAll').checked = false;
-    $('pubRows').innerHTML = j.collections.map(c => `<tr><td><input type="checkbox" class="pubSel" value="${esc(c.id)}"></td><td><a target="_blank" href="${esc(c.adminUrl)}">${esc(c.title)}</a></td><td class="small">${esc(c.kind)}${c.smart ? ' (smart)' : ''}</td></tr>`).join('') || '<tr><td class="muted">None yet</td></tr>';
-    setStatus('pubStatus', `${j.collections.length} collection(s) created by imports`);
+    $('pubRows').innerHTML = j.collections.map(c => `<tr><td><input type="checkbox" class="pubSel" value="${esc(c.id)}"${c.channels > 0 ? ' data-pub="1"' : ''}></td><td><a target="_blank" href="${esc(c.adminUrl)}">${esc(c.title)}</a></td><td class="small">${esc(c.kind)}${c.smart ? ' (smart)' : ''}</td><td class="small">${c.channels > 0 ? `already published (${c.channels} channels)` : c.channels === 0 ? 'not published' : ''}</td></tr>`).join('') || '<tr><td class="muted">None yet</td></tr>';
+    setStatus('pubStatus', `${j.collections.length} collection(s) created by imports, ${j.collections.filter(c => !(c.channels > 0)).length} not published yet. This list holds every import's collections, not only the last run's.`);
   } catch (e) { setStatus('pubStatus', e.message, 'err'); }
 }
 async function runPublish() {
   const ids = [...document.querySelectorAll('.pubSel:checked')].map(c => c.value);
   if (!ids.length) return setStatus('pubStatus', 'Select collections first', 'err');
   const dryRun = $('pubDry').checked;
-  if (!dryRun && !confirm(`Publish ${ids.length} collection(s) on the website and other channels?`)) return;
+  const already = [...document.querySelectorAll('.pubSel:checked')].filter(c => c.dataset.pub).length;
+  if (!dryRun && !confirm(`Publish ${ids.length} collection(s) on the website and other channels?${already ? `\n\n${already} of them are already published.` : ''}`)) return;
   const lines = []; const tot = ids.length; let okN = 0, skN = 0, erN = 0; const verb = dryRun ? 'would be published' : 'published';
   setProg('pubProg', verb, dryRun, 0, tot, 0, 0, 0); setStatus('pubStatus', ''); csvReset('publish');
   try {

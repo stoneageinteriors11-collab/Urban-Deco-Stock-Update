@@ -109,7 +109,19 @@ async function listed(gql, client, cfsIds, onProduct) {
 }
 
 const Q_MEMBERS = `query members($id: ID!, $after: String) { collection(id: $id) { products(first: 250, after: $after) {
-  pageInfo { hasNextPage endCursor } nodes { id title } } } }`;
+  pageInfo { hasNextPage endCursor } nodes { id title vendor } } } }`;
+
+/** A collection of another brand (Royalcraft, Richmond, Giner y Colomer…) is never renamed by this brand's names, even if its title has the same word */
+async function belongsToBrand(gql, client, c, plan, book) {
+  const own = (plan.rules || []).map(m => book.rules.find(r => r.type === 'range' && r.from === m.from && r.to === m.to)).filter(Boolean);
+  const pool = own.length ? own : book.rules;
+  const vendors = new Set(pool.map(r => r.vendor && N.norm(N.storeVendor(r.vendor))).filter(Boolean));
+  if (!vendors.size) return { ok: true };
+  const d = (await gql(client, Q_MEMBERS, { id: c.id, after: null })).collection.products;   // first 250 is plenty to tell the brand
+  if (!d.nodes.length) return { ok: true };           // empty: nothing to tell it apart by
+  if (d.nodes.some(m => vendors.has(N.norm(m.vendor)))) return { ok: true };
+  return { ok: false, vendor: d.nodes[0].vendor };
+}
 
 const passes = (rule, title, condition = rule.condition) => {
   const t = String(title).toLowerCase(), c = String(condition).toLowerCase();
@@ -170,7 +182,7 @@ function newRules(current, changes, book) {
  * (that also finds the same names on products that are not in the file). Collections and menus are always checked.
  */
 async function scan(gql, client, book, writer, progress = () => {}, { wholeStore = false } = {}) {
-  const products = [], collections = [], menus = [];
+  const products = [], collections = [], menus = [], skipped = [];
   let seen = 0;
   const wanted = Object.keys(book.products || {});
   const fileOnly = !wholeStore && wanted.length > 0;
@@ -187,15 +199,24 @@ async function scan(gql, client, book, writer, progress = () => {}, { wholeStore
   };
   if (fileOnly) await listed(gql, client, wanted, look);
   else await all(gql, client, Q_PRODUCTS, 'products', look);
-  await all(gql, client, Q_COLLECTIONS, 'collections', async node => {
-    const c = shapeCol(node), plan = planCollection(c, book.rules, book.collections);
-    if (!plan) return;
+  // a "Humz X" collection next to an "Urban Deco X" one is a leftover copy: the Urban Deco one takes the new name
+  const colNodes = [];
+  await all(gql, client, Q_COLLECTIONS, 'collections', async node => { colNodes.push(node); });
+  const titles = new Set(colNodes.map(n => N.norm(n.title)));
+  const leftover = c => /^humz\s+/i.test(c.title) && titles.has(N.norm(c.title.replace(/^humz\s+/i, 'Urban Deco ')));
+  for (const node of colNodes) {
+    const c = shapeCol(node);
+    if (leftover(c)) continue;
+    const plan = planCollection(c, book.rules, book.collections);
+    if (!plan) continue;
+    const brand = await belongsToBrand(gql, client, c, plan, book);
+    if (!brand.ok) { skipped.push({ id: c.id, title: c.title, vendor: brand.vendor }); continue; }
     const rc = plan.titleRules.length ? await ruleChanges(gql, client, c, plan.titleRules, products, book) : { changes: [], manual: [] };
     const manual = [...plan.manual, ...rc.manual];
     if (plan.after || rc.changes.length || manual.length) {
       collections.push({ id: c.id, before: { title: c.title, handle: c.handle, seo: c.seo, descriptionHtml: c.descriptionHtml }, ...plan, ruleChanges: rc.changes, manual });
     }
-  });
+  }
   try {
     const d = await gql(client, Q_MENUS);
     const walk = (menu, items) => { for (const i of items || []) { if (N.mentions(i.title, book.rules).length) menus.push({ menu: menu, item: i.title }); walk(menu, i.items); } };
@@ -204,7 +225,7 @@ async function scan(gql, client, book, writer, progress = () => {}, { wholeStore
   let shop = '';
   try { shop = (await gql(client, 'query shopUrl { shop { primaryDomain { url } } }')).shop?.primaryDomain?.url || ''; } catch (_) { /* the log then has paths only */ }
   const missing = wanted.filter(id => !found.has(id)).map(id => ({ id, title: book.products[id].title }));
-  return { shop, products, collections, menus, productsRead: seen, fileOnly, inFile: wanted.length, found: found.size, missing };
+  return { shop, products, collections, menus, productsRead: seen, fileOnly, inFile: wanted.length, found: found.size, missing, otherBrand: skipped };
 }
 
 /** New handle must be free; otherwise Shopify would refuse or add a number */
@@ -265,6 +286,7 @@ async function applyCollection(gql, client, { id, ruleChanges: wanted = [] }, bo
   const c = shapeCol((await gql(client, Q_COLLECTION, { id })).collection);
   if (!c) return { status: 'error', message: 'Collection no longer exists' };
   const plan = planCollection(c, book.rules, book.collections);
+  if (plan && !(await belongsToBrand(gql, client, c, plan, book)).ok) return { status: 'skipped', message: `Another brand's collection, left alone · ${c.title}` };
   // the conditions were worked out in the preview, before the products were renamed
   const rules = newRules(c.rules, wanted, book);
   if (!plan?.after && !rules) return { status: 'skipped', message: `Nothing left to change · ${c.title}` };

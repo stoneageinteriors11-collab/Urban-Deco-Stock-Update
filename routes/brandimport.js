@@ -105,7 +105,7 @@ const Q_HANDLES = `query h($q: String!) { products(first: 250, query: $q) { node
 const Q_SKUS = `query s($q: String!) { productVariants(first: 250, query: $q) { nodes { sku product { id handle vendor } } } }`;
 const Q_VENDORS = `query v($after: String) { productVendors(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes } }`;
 const Q_COLLECTIONS = `query c($after: String) { collections(first: 250, after: $after) { pageInfo { hasNextPage endCursor }
-  nodes { id title handle ruleSet { appliedDisjunctively rules { column relation condition } } ${IMPORT_MF}
+  nodes { id title handle resourcePublicationsCount { count } ruleSet { appliedDisjunctively rules { column relation condition } } ${IMPORT_MF}
     sortMf: metafield(namespace: "custom", key: "sort_order") { value } brandMf: metafield(namespace: "custom", key: "brand") { value } } } }`;
 const Q_COLLECTION_VENDORS = `query v($id: ID!) { collection(id: $id) { products(first: 30) { nodes { vendor } } } }`;
 const Q_REF_PRODUCT_PUBS = `query { products(first: 1, query: "vendor:'Urban Deco' status:active", sortKey: CREATED_AT, reverse: true) {
@@ -192,7 +192,7 @@ async function storeCollections(client) {
     for (const c of d.collections.nodes) {
       const rules = c.ruleSet?.rules || [];
       let record = null; try { record = c.importRecord?.value ? JSON.parse(c.importRecord.value) : null; } catch (_) { record = null; }
-      out.push({ id: c.id, title: c.title, handle: c.handle, smart: !!c.ruleSet, disjunctive: !!c.ruleSet?.appliedDisjunctively,
+      out.push({ id: c.id, title: c.title, handle: c.handle, channels: c.resourcePublicationsCount?.count ?? null, smart: !!c.ruleSet, disjunctive: !!c.ruleSet?.appliedDisjunctively,
         sortOrder: c.sortMf?.value ?? null, brand: c.brandMf?.value ?? null,
         tags: rules.filter(r => r.column === 'TAG' && r.relation === 'EQUALS').map(r => r.condition),
         vendors: rules.filter(r => r.column === 'VENDOR').map(r => r.condition),
@@ -1274,7 +1274,7 @@ router.get('/created-collections', async (req, res) => {
     const all = await storeCollections(graphqlClient());
     const mine = all.filter(c => c.record && (!b || c.record.vendor === b.vendor));
     // published? (one extra call per collection would be slow — the publish step reports it)
-    res.json({ collections: mine.map(c => ({ id: c.id, title: c.title, handle: c.handle, smart: c.smart, kind: c.record.kind, runId: c.record.runId, adminUrl: adminUrl('collections', c.id) })) });
+    res.json({ collections: mine.map(c => ({ id: c.id, title: c.title, handle: c.handle, smart: c.smart, kind: c.record.kind, runId: c.record.runId, channels: c.channels, adminUrl: adminUrl('collections', c.id) })) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 

@@ -128,7 +128,7 @@ const milan = () => ({
   assert.deepStrictEqual([mf.metafields.map(m => `${m.key}=${m.value}`), mf.manual], [['custom_label_2=Rio'], []]);
   // automated collection "title contains Milan": the condition follows the rename
   const sent = [];
-  let members = [{ id: 'a', title: 'Milan Dining Table' }], any = false;
+  let members = [{ id: 'a', title: 'Milan Dining Table', vendor: 'Urban Deco' }], any = false;
   const picks = () => ({ id: 'c1', title: 'Marble picks', handle: 'marble-picks', descriptionHtml: '', seo: {}, ruleSet: { appliedDisjunctively: any, rules: [{ column: 'TITLE', relation: 'CONTAINS', condition: 'Milan' }] } });
   const ruleGql = async (c, q, v) => {
     if (q.startsWith('query bySku')) return { productVariants: { pageInfo: {}, nodes: [{ product: { id: 'a' } }] } };
@@ -149,7 +149,7 @@ const milan = () => ({
   assert(!('handle' in sent[0]) && sent[0].title === 'Marble picks');
   await store.undoEntry(ruleGql, {}, before[0]);
   assert.strictEqual(sent[1].ruleSet.rules[0].condition, 'Milan');
-  members = [...members, { id: 'z', title: 'Milan Lamp' }];   // one that keeps the old name
+  members = [...members, { id: 'z', title: 'Milan Lamp', vendor: 'Urban Deco' }];   // one that keeps the old name
   assert(/left as it is/.test((await preview()).manual[0]));
   any = true;
   assert.strictEqual((await preview()).ruleChanges[0].mode, 'add');
@@ -230,3 +230,31 @@ const milan = () => ({
   assert.deepStrictEqual([back.products, back.rules, back.useSheetText, back.collections], [big, rules, true, manyCollections]);
   console.log('rename tests passed');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// ── scan: leftover "Humz X" copy skipped; another brand's collection never renamed ──
+(async () => {
+  const col = (id, title, rules = []) => ({ id, title, handle: title.toLowerCase().replace(/ /g, '-'), descriptionHtml: '', seo: { title: '', description: '' }, ruleSet: { appliedDisjunctively: false, rules } });
+  const nodes = [
+    col('H', 'Humz Glacier Black Marble'),
+    col('U', 'Urban Deco Glacier Black Marble'),
+    col('L', 'Urban Deco London', [{ column: 'VENDOR', relation: 'EQUALS', condition: 'Royalcraft Garden Furniture' }, { column: 'TITLE', relation: 'CONTAINS', condition: 'London' }]),
+    col('W', 'Urban Deco Windsor'),
+  ];
+  const fakeBook = { rules: [
+    { type: 'range', from: 'Glacier', to: 'Frost Ridge', vendor: 'Urban Deco', productType: '' },
+    { type: 'range', from: 'London', to: 'Parkside Retreat', vendor: 'Urban Deco', productType: '' },
+    { type: 'range', from: 'Windsor', to: 'Hilltop Lodge', vendor: 'Urban Deco', productType: '' }], collections: [], products: {} };
+  const vendors = { H: [], U: ['Urban Deco'], L: ['Royalcraft Garden Furniture'], W: ['Richmond Interiors'] };
+  const fakeGql = async (_c, q, v) => {
+    if (/collections\(first: 50/.test(q)) return { collections: { pageInfo: { hasNextPage: false }, nodes } };
+    if (/members/.test(q)) return { collection: { products: { pageInfo: { hasNextPage: false }, nodes: vendors[v.id].map((vendor, i) => ({ id: v.id + i, title: 'London Garden Table', vendor })) } } };
+    if (/products\(first: 8/.test(q)) return { products: { pageInfo: { hasNextPage: false }, nodes: [] } };
+    if (/menus/.test(q)) return { menus: { nodes: [] } };
+    return { shop: { name: 'x' } };
+  };
+  const out = await store.scan(fakeGql, {}, fakeBook, getWriter('templates'), () => {}, { wholeStore: true });
+  const ids = out.collections.map(c => c.id);
+  assert.deepStrictEqual(ids, ['U'], 'only the Urban Deco one is renamed: ' + ids);
+  assert.deepStrictEqual(out.otherBrand.map(c => c.id).sort(), ['L', 'W']);
+  console.log('rename scan collection tests passed');
+})().catch(e => { console.error(e); process.exitCode = 1; });

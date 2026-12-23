@@ -224,6 +224,7 @@ function render() {
     ${tile(data.products.length, 'products will be renamed')}${tile(data.collections.filter(changes).length, 'collections will change')}
     ${tile(data.products.length + data.collections.filter(c => c.after).length, 'old URLs will redirect to new ones')}</div>`;
   $('notes').innerHTML = [
+    data.otherBrand?.length ? `<div class="box warn"><b>Left alone, collections of another brand (${data.otherBrand.length}):</b> ${data.otherBrand.map(m => `${esc(m.title)} (${esc(m.vendor)})`).join('; ')}</div>` : '',
     data.missing.length ? `<div class="box warn"><b>Not found in the store (${data.missing.length}):</b> ${data.missing.map(m => `${esc(m.title)} (UD-${esc(m.id)})`).join('; ')}</div>` : '',
     data.menus.length ? `<div class="box warn">${data.menus.map(m => `Menu "${esc(m.menu)}": "${esc(m.item)}" — change by hand`).join('<br>')}</div>` : '',
   ].join('');
