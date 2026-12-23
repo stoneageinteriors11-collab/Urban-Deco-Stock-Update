@@ -105,6 +105,15 @@
     </div>
     <div class="types-box">
       <div class="row" style="justify-content:space-between;margin:0">
+        <b style="font-size:13px">Collections <span class="help" style="margin:0;font-weight:normal">— only products in the ticked collections (with product types ticked too, a product must match both)</span></b>
+        <span><button class="btn secondary" id="colsNone" type="button">Clear</button></span>
+      </div>
+      <input type="text" id="colSearch" placeholder="Search collections, e.g. Bronx or Monza" style="margin:6px 0">
+      <div class="types-list" id="colsList"><span class="help" style="margin:0">Loading collections…</span></div>
+      <div class="help" id="colsNote" style="margin:6px 0 0"></div>
+    </div>
+    <div class="types-box">
+      <div class="row" style="justify-content:space-between;margin:0">
         <b style="font-size:13px">Product types <span class="help" style="margin:0;font-weight:normal">— only sync these (nothing ticked and no words = all products)</span></b>
         <span><button class="btn secondary" id="typesAll" type="button">Tick all</button> <button class="btn secondary" id="typesNone" type="button">Clear</button></span>
       </div>
@@ -369,8 +378,38 @@ $('btnFeedClear').onclick = async () => {
   if (!confirm('Remove the backup gallery file? Dry runs will only use the CFS photo feed.')) return;
   try { const j = await (await fetch(API + '/feed/clear', { method: 'POST' })).json(); showFeedInfo(j.uploadedFeed); invalidateBackup(); } catch (e) { alert(e.message); }
 };
+// ── Collection filter ───────────────────────────────────────────────────────
+const pickedCols = new Map();   // id → title: stays ticked while you search
+let allCols = [];
+async function loadCollections() {
+  try {
+    const j = await (await fetch(`${API}/collections`)).json();
+    if (j.error) throw new Error(j.error);
+    allCols = j.collections;
+    drawCollections();
+  } catch (e) { $('colsList').innerHTML = `<span class="help" style="margin:0;color:var(--warning)">Couldn't load collections: ${esc(e.message)}</span>`; }
+}
+function drawCollections() {
+  const q = $('colSearch').value.trim().toLowerCase();
+  // ticked ones always stay visible
+  const shown = allCols.filter(c => pickedCols.has(c.id) || !q || c.title.toLowerCase().includes(q));
+  $('colsList').innerHTML = shown.length
+    ? shown.map(c => `<label class="chk"><input type="checkbox" class="colChk" value="${esc(c.id)}" ${pickedCols.has(c.id) ? 'checked' : ''}> ${esc(c.title)} <span class="help" style="margin:0">(${c.count})</span></label>`).join('')
+    : '<span class="help" style="margin:0">No collection matches that search.</span>';
+  $('colsNote').textContent = pickedCols.size ? `${pickedCols.size} collection(s) ticked: ${[...pickedCols.values()].join(', ')}` : `${allCols.length} collection(s). Nothing ticked = all products.`;
+}
+$('colsList').onchange = e => {
+  if (!e.target.classList.contains('colChk')) return;
+  const c = allCols.find(x => x.id === e.target.value);
+  e.target.checked ? pickedCols.set(c.id, c.title) : pickedCols.delete(c.id);
+  drawCollections(); invalidateBackup();
+};
+$('colSearch').oninput = drawCollections;
+$('colsNone').onclick = () => { pickedCols.clear(); drawCollections(); invalidateBackup(); };
+loadCollections();
+
 function typeChoice() {
-  return { types: [...document.querySelectorAll('.typeChk:checked')].map(c => c.value),
+  return { collections: [...pickedCols.keys()], types: [...document.querySelectorAll('.typeChk:checked')].map(c => c.value),
     words: $('typeWords').value.split(',').map(w => w.trim()).filter(Boolean) };
 }
 $('typesAll').onclick = () => document.querySelectorAll('.typeChk').forEach(c => { c.checked = true; });

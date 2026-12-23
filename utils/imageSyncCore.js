@@ -653,8 +653,20 @@ function makeTypeFilter({ types = [], words = [] } = {}) {
   return fn;
 }
 
+/**
+ * The product filter of a dry run: (a ticked product type OR a title word) AND (in one of the ticked collections).
+ * `members` is the set of product ids in the ticked collections (null = no collection chosen). null when nothing is chosen.
+ */
+function makeProductFilter({ types = [], words = [], members = null, collectionNames = [] } = {}) {
+  const byType = makeTypeFilter({ types, words });
+  if (!byType && !members) return null;
+  const fn = p => (!members || members.has(p.id)) && (!byType || byType(p));
+  fn.describe = [byType && byType.describe, members && `in ${collectionNames.length > 1 ? 'collections' : 'collection'} ${collectionNames.join(' + ')}`].filter(Boolean).join(' · ');
+  return fn;
+}
+
 module.exports = {
-  typeLabel, makeTypeFilter,
+  typeLabel, makeTypeFilter, makeProductFilter,
   parseUdSku, applyCfsudRule, nameKey, fileNameFromUrl, colourOptionName,
   buildProductPlan, plansToCsv, toCsv, compareVisual, VIS, applyPhotoFilters, FILTER, planVariantRemoval, applyGalleryLimit, GALLERY_LIMIT,
 };

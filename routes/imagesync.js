@@ -537,6 +537,42 @@ router.get('/status', async (req, res) => {
 // ════════════════════════════════════════════════════════════════════════════
 // POST /dry-run   body: { tokens?: string[], limit?, after?, includeDrafts? }
 // ════════════════════════════════════════════════════════════════════════════
+// ── Collections (for the filter tick list) ───────────────────────────────────────
+// GET /collections → { collections:[{ id, title, count }] }  every collection of the store, by name
+const Q_COLLECTIONS_LIST = `query C($after:String){ collections(first:250, after:$after){ pageInfo{hasNextPage endCursor} nodes{ id title productsCount{ count } } } }`;
+const Q_COLLECTION_PRODUCTS = `query CP($id:ID!,$after:String){ collection(id:$id){ title products(first:250, after:$after){ pageInfo{hasNextPage endCursor} nodes{ id } } } }`;
+router.get('/collections', async (req, res) => {
+  try {
+    const client = graphqlClient();
+    const out = [];
+    let after = null;
+    do {
+      const d = await gql(client, Q_COLLECTIONS_LIST, { after });
+      for (const c of d.collections.nodes) out.push({ id: c.id, title: c.title, count: c.productsCount?.count ?? 0 });
+      after = d.collections.pageInfo.hasNextPage ? d.collections.pageInfo.endCursor : null;
+    } while (after);
+    out.sort((a, b) => a.title.localeCompare(b.title));
+    res.json({ collections: out });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+/** product ids of the given collections (a product in any of them counts) + their names */
+async function collectionProducts(client, ids, check) {
+  const members = new Set(), names = [];
+  for (const id of ids) {
+    let after = null;
+    do {
+      check();
+      const d = await gql(client, Q_COLLECTION_PRODUCTS, { id, after });
+      if (!d.collection) throw new Error('A ticked collection no longer exists: refresh the page');
+      if (!after) names.push(d.collection.title);
+      d.collection.products.nodes.forEach(p => members.add(p.id));
+      after = d.collection.products.pageInfo.hasNextPage ? d.collection.products.pageInfo.endCursor : null;
+    } while (after);
+  }
+  return { members, names };
+}
+
 // ── Product types of a brand (for the filter tick list) ───────────────────────
 // GET /types?brandId=&includeDrafts=1 → { vendor, total, blank, types:[{ type, label, count }] }
 router.get('/types', async (req, res) => {
@@ -582,8 +618,15 @@ router.post('/dry-run', async (req, res) => {
     const vendor = brand ? brand.vendor : 'Urban Deco';
     if (brand) send({ type: 'status', message: `Brand: ${vendor} — all CFS photos copied unless you tick the skip options` });
     // Product-type filter: ticked product types and/or words in the title (empty = all products)
-    const typeFilter = core.makeTypeFilter({ types: req.body?.types, words: req.body?.words });
-    if (typeFilter && tokens.length) send({ type: 'warn', message: 'Product types / title words are ignored when products are listed in the box' });
+    // Collections: only products that are in the ticked ones (together with the types / words, if any are chosen too)
+    const collIds = [...new Set((req.body?.collections || []).map(String).filter(Boolean))];
+    let members = null, collectionNames = [];
+    if (collIds.length && !tokens.length) {
+      send({ type: 'status', message: `Reading the products of ${collIds.length} collection(s)…` });
+      ({ members, names: collectionNames } = await collectionProducts(client, collIds, check));
+    }
+    const typeFilter = core.makeProductFilter({ types: req.body?.types, words: req.body?.words, members, collectionNames });
+    if ((typeFilter || collIds.length) && tokens.length) send({ type: 'warn', message: 'Product types, title words and collections are ignored when products are listed in the box' });
     let filterInfo = null;
 
     send({ type: 'status', message: 'Loading CFS image feed (can take ~90 seconds)…' });
@@ -613,7 +656,7 @@ router.post('/dry-run', async (req, res) => {
           checked++;
           if (typeFilter(e.node)) { ids.push(e.node.id); if (ids.length >= limit) break outer; }
         }
-        send({ type: 'status', message: `Checked ${checked} ${vendor} products — ${ids.length} of the chosen types…` });
+        send({ type: 'status', message: `Checked ${checked} ${vendor} products — ${ids.length} match the filter…` });
         if (!page.pageInfo.hasNextPage) { after = null; break; }
         after = page.pageInfo.endCursor;
       }
@@ -628,7 +671,7 @@ router.post('/dry-run', async (req, res) => {
       }
       filterInfo = { describe: typeFilter.describe, checked, matched: ids.length };
       send({ type: 'status', message: `Filter: ${typeFilter.describe} — ${ids.length} product(s) in this batch (checked ${checked})` });
-      if (!products.length) throw new Error(`No ${vendor} products of the chosen types${req.body?.after ? ' left' : ''} (checked ${checked}) — check the ticked types / title words`);
+      if (!products.length) throw new Error(`No ${vendor} products matching the filter${req.body?.after ? ' left' : ''} (checked ${checked}) — check the ticked types / collections / title words`);
     } else {
       const q = `vendor:"${vendor}"${includeDrafts ? '' : ' status:active'}`;
       let after = req.body?.after || null;

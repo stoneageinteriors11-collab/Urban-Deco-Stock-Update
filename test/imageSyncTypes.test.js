@@ -1,6 +1,6 @@
 // Image Sync product-type filter: ticked types OR title words; dry run only takes matching products
 const assert = require('assert');
-const { makeTypeFilter, typeLabel } = require('../utils/imageSyncCore');
+const { makeTypeFilter, makeProductFilter, typeLabel } = require('../utils/imageSyncCore');
 
 assert.strictEqual(typeLabel('Furniture > Tables > Accent Tables > Coffee Tables'), 'Coffee Tables');
 assert.strictEqual(typeLabel(''), '');
@@ -41,6 +41,8 @@ axios.post = async (url, body) => {
     data = { products: { pageInfo: { hasNextPage: start + first < store.length, endCursor: String(start + slice.length) },
       edges: slice.map((node, i) => ({ cursor: String(start + i + 1), node })) } };
   } else if (/nodes\(ids/.test(q)) { seen.nodes.push(...v.ids); data = { nodes: v.ids.map(id => full(store.find(p => p.id === id))) }; }
+  else if (/collection\(id/.test(q)) { const m = { C1: ['1', '3'], C2: ['2'] }; data = { collection: { title: v.id === 'C1' ? 'Aaa' : 'Bronx', products: { pageInfo: { hasNextPage: false }, nodes: m[v.id].map(id => ({ id: `gid://shopify/Product/${id}` })) } } }; }
+  else if (/productsCount/.test(q)) data = { collections: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'C2', title: 'Bronx', productsCount: { count: 1 } }, { id: 'C1', title: 'Aaa', productsCount: { count: 2 } }] } };
   else if (/products\(/.test(q)) data = { products: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: store.map(full) } };
   else data = {};
   return { data: { data } };
@@ -79,6 +81,15 @@ const call = (method, p, body) => new Promise((resolve, reject) => {
     assert.deepStrictEqual(done.plans.map(p => p.title), ['Rio Coffee Table', 'Lounge Armchair']);
     assert(!seen.nodes.includes('gid://shopify/Product/6'), 'non-matching products are never fully loaded');
 
+    // collections: only products in the ticked ones; together with a type, a product must match both
+    assert.deepStrictEqual((await call('GET', '/collections')).collections.map(c => [c.title, c.count]), [['Aaa', 2], ['Bronx', 1]]);
+    const titles = async body => { const e = await call('POST', '/dry-run', { limit: 25, ...body }); const d = e[e.length - 1]; return d.type === 'done' ? d.plans.map(p => p.title) : d.message; };
+    assert.deepStrictEqual(await titles({ collections: ['C1'] }), ['Bella Sofa', 'Luca Sofa']);
+    assert.deepStrictEqual(await titles({ collections: ['C2'] }), ['Rio Coffee Table']);
+    assert.deepStrictEqual(await titles({ collections: ['C1', 'C2'] }), ['Bella Sofa', 'Rio Coffee Table', 'Luca Sofa']);
+    assert.deepStrictEqual(await titles({ collections: ['C1', 'C2'], types: ['Furniture > Sofas'] }), ['Bella Sofa', 'Luca Sofa']);
+    assert(/matching the filter/.test(await titles({ collections: ['C2'], words: ['sofa'] })));
+
     // no filter → old behaviour (all products)
     ev = await call('POST', '/dry-run', { limit: 25 });
     assert.strictEqual(ev[ev.length - 1].plans.length, 6);
@@ -86,3 +97,14 @@ const call = (method, p, body) => new Promise((resolve, reject) => {
   } catch (e) { console.error('IMAGE SYNC TYPE ROUTE TESTS FAILED', e); process.exitCode = 1; }
   server.close(); setTimeout(() => process.exit(), 100);
 })();
+
+// collections: a product must be in a ticked collection; with types or words ticked too it must match both
+assert.strictEqual(makeProductFilter({}), null);
+const inBronx = new Set(['1', '2']);
+const onlyCollections = makeProductFilter({ members: inBronx, collectionNames: ['Urban Deco Bronx', 'Urban Deco Monza'] });
+assert(onlyCollections({ id: '1', title: 'x' }) && !onlyCollections({ id: '9', title: 'x' }));
+assert.strictEqual(onlyCollections.describe, 'in collections Urban Deco Bronx + Urban Deco Monza');
+const both = makeProductFilter({ types: ['Sofas'], members: inBronx, collectionNames: ['Bronx'] });
+assert(both({ id: '1', productType: 'Sofas' }) && !both({ id: '1', productType: 'Beds' }) && !both({ id: '9', productType: 'Sofas' }));
+assert.strictEqual(makeProductFilter({ types: ['Sofas'] })({ id: '9', productType: 'Sofas' }), true);   // no collection chosen: types alone as before
+console.log('image sync collection filter ok');
