@@ -91,6 +91,8 @@ function swapHandle(handle, rules) {
 }
 
 /** The sheet's collection entry for a store collection title. The sheet says "Humz Milan White Marble"; the store says "Urban Deco Milan White Marble". */
+/** Admin titles of Urban Deco collections start with "Urban Deco" (the theme hides it); URL, SEO title and description never carry it */
+const brandPrefix = title => (/^(urban deco|humz)\s+/i.test(String(title || '')) ? 'Urban Deco ' : '');
 const collectionHit = (title, named = []) => named.find(n => [n.from, String(n.from).replace(/^humz\s+/i, 'Urban Deco ')].some(t => norm(t) === norm(title))) || null;
 
 const mentions = (text, rules) => rules.filter(r => has(text, r.from)).map(r => r.from);
@@ -124,4 +126,4 @@ function editBook(book, id, to) {
   return { ...book, rules, products };
 }
 
-module.exports = { collectionHit, expand, sameEntry, carry, editBook, parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };
+module.exports = { brandPrefix, collectionHit, expand, sameEntry, carry, editBook, parseRows, checkRules, rulesFor, swapText, swapHtml, swapHandle, mentions, has, norm, slug, storeVendor };

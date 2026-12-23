@@ -31,8 +31,11 @@ function renameCollections(collections, vendor, book, store = []) {
     // the team's own range name first
     const hit = N.collectionHit(c.title, book.collections);
     if (hit) {
-      c.title = hit.to;
-      const exists = store.find(x => N.norm(x.title) === N.norm(c.title));
+      c.handleTitle = hit.to;                       // the URL is made from the name without "Urban Deco"
+      c.title = N.brandPrefix(c.title) + hit.to;
+      // an existing collection counts with or without the "Urban Deco" start of its admin title
+      const bare = t => N.norm(String(t).replace(/^urban deco\s+/i, ''));
+      const exists = store.find(x => bare(x.title) === bare(c.title));
       if (exists) Object.assign(c, { status: 'exists', existing: { id: exists.id, title: exists.title, handle: exists.handle, smart: !!exists.smart }, smart: !!exists.smart, near: undefined, ticked: !exists.smart });
       continue;
     }

@@ -113,7 +113,7 @@ function planCollection(c, book, named = []) {
   if (!hit) return res;
   // the team's own range name, description and SEO text (a collection already carrying the new name is left)
   const after = {
-    title: hit.to, handle: N.slug(hit.to), descriptionHtml: hit.descriptionHtml || c.descriptionHtml || '',
+    title: N.brandPrefix(c.title) + hit.to, handle: N.slug(hit.to), descriptionHtml: hit.descriptionHtml || c.descriptionHtml || '',
     seo: { title: hit.seoTitle || `${hit.to} Furniture Collection`, description: hit.seoDescription || `Shop the ${hit.to} furniture collection.` },
   };
   return { rules: res?.rules || [], manual: res?.manual || [], titleRules: res?.titleRules || [], after, writer: 'sheet' };

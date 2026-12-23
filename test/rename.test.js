@@ -209,11 +209,11 @@ const milan = () => ({
   // the collection: the store calls it Urban Deco, the sheet Humz; the sheet's name, description and SEO text are used
   const colSheet = { rules: ps.rules, collections: ps.collections };
   const cp = planCollection({ title: 'Urban Deco Milan White Marble', handle: 'urban-deco-milan-white-marble', descriptionHtml: '<p>old</p>', seo: {}, rules: [] }, ps.rules, ps.collections);
-  assert.deepStrictEqual([cp.after.title, cp.after.handle, cp.after.descriptionHtml, cp.after.seo.title, cp.after.seo.description], ['Abbey Court White Marble', 'abbey-court-white-marble', '<p>Abbey Court range</p>', 'Abbey Court White Marble | Urban Deco UK', 'Browse Abbey Court.']);
+  assert.deepStrictEqual([cp.after.title, cp.after.handle, cp.after.descriptionHtml, cp.after.seo.title, cp.after.seo.description], ['Urban Deco Abbey Court White Marble', 'abbey-court-white-marble', '<p>Abbey Court range</p>', 'Abbey Court White Marble | Urban Deco UK', 'Browse Abbey Court.']);
   assert.strictEqual(planCollection({ title: 'Abbey Court White Marble', handle: 'x', descriptionHtml: '', seo: {}, rules: [] }, ps.rules, ps.collections), null);
   // a new import of that collection uses the sheet's name, and finds it when it is already in the store
   const imp = renameCollections([{ title: 'Urban Deco Milan White Marble', status: 'new', ticked: true }], 'Urban Deco', { rules: ps.rules, collections: ps.collections }, [{ id: 'g9', title: 'Abbey Court White Marble', handle: 'a', smart: false }]);
-  assert.deepStrictEqual([imp[0].title, imp[0].status, imp[0].existing.id], ['Abbey Court White Marble', 'exists', 'g9']);
+  assert.deepStrictEqual([imp[0].title, imp[0].status, imp[0].existing.id], ['Urban Deco Abbey Court White Marble', 'exists', 'g9']);
 
   // the saved list is split into parts and read back whole
   const meta = {};
@@ -258,3 +258,15 @@ const milan = () => ({
   assert.deepStrictEqual(out.otherBrand.map(c => c.id).sort(), ['L', 'W']);
   console.log('rename scan collection tests passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });
+
+// ── admin title keeps "Urban Deco", URL / SEO never do ──
+{
+  const named = [{ from: 'Humz Alpha', to: 'Field View', descriptionHtml: '<p>d</p>', seoTitle: 'Field View Furniture | Urban Deco UK', seoDescription: 'x' }];
+  const col = { title: 'Urban Deco Alpha', handle: 'urban-deco-alpha', descriptionHtml: '', seo: {}, rules: [] };
+  const hit = planCollection({ ...col, title: 'Humz Alpha' }, [], named);
+  assert.deepStrictEqual([hit.after.title, hit.after.handle, hit.after.seo.title], ['Urban Deco Field View', 'field-view', 'Field View Furniture | Urban Deco UK']);
+  const made = renameCollections([{ title: 'Humz Alpha', kind: 'range' }], 'Urban Deco', { rules: [], collections: named }, []);
+  assert.deepStrictEqual([made[0].title, made[0].handleTitle], ['Urban Deco Field View', 'Field View']);
+  assert.strictEqual(N.brandPrefix('Fern Gate'), '');
+  console.log('collection prefix tests passed');
+}
