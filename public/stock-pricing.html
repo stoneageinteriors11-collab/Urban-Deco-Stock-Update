@@ -263,9 +263,11 @@ $('btnRead').onclick = async () => {
       const c = counts.get(vendor) || { p: 0, v: 0 }; c.p++; counts.set(vendor, c);
     }, f => { $('barFill').style.width = (f * 50) + '%'; });
     $('readStatus').textContent = 'Reading the variants file…';
-    await readCsv(fv, ['Product Id', 'Brand', 'Shopify SKU', 'Option', 'Price', 'DisplayOrder', 'CostPrice', 'Supplier Cost', 'Supplier Offer Cost', 'reqQty'], g => {
+    await readCsv(fv, ['Product Id', 'Brand', 'Shopify SKU', 'iProAttrId', 'Option', 'Price', 'DisplayOrder', 'CostPrice', 'Supplier Cost', 'Supplier Offer Cost', 'reqQty'], g => {
       const vendor = vendorOf(g('Brand')); if (!vendor) return;
-      varRows.push({ vendor, productId: g('Product Id'), sku: g('Shopify SKU'), option: g('Option'), price: g('Price'), order: g('DisplayOrder'), cost: g('CostPrice'), sup: g('Supplier Cost'), offer: g('Supplier Offer Cost'), reqQty: g('reqQty') });
+      // the file's "Shopify SKU" is empty for most variants: it is always UD-{Product Id}-{iProAttrId}
+      const sku = g('Product Id') && g('iProAttrId') ? `UD-${g('Product Id')}-${g('iProAttrId')}` : g('Shopify SKU');
+      varRows.push({ vendor, productId: g('Product Id'), sku, option: g('Option'), price: g('Price'), order: g('DisplayOrder'), cost: g('CostPrice'), sup: g('Supplier Cost'), offer: g('Supplier Offer Cost'), reqQty: g('reqQty') });
       const c = counts.get(vendor) || { p: 0, v: 0 }; c.v++; counts.set(vendor, c);
     }, f => { $('barFill').style.width = (50 + f * 50) + '%'; });
     const vendors = [...counts.keys()].sort((a, b) => a.localeCompare(b));

@@ -51,4 +51,24 @@ const sizes = P.plan('sale', { cfsPct: 0, shopifyPct: 0 },
   [1, 2, 3, 4].map(n => ({ variantId: 'v' + n, productId: 'p9', sku: n < 4 ? `UD-9-${n}` : 'UD-NOPE', title: 'Table', price: '1' })));
 assert.deepStrictEqual(sizes.rows.map(r => [r.newPrice, r.status]), [[899.99, 'Different'], [999.99, 'Different'], [null, 'No CFS price'], [null, 'Not in CFS file']]);
 assert.deepStrictEqual([sizes.summary.different, sizes.summary.noPrice, sizes.summary.notInCfs], [2, 1, 1]);
+// House Nordic: reqQty is 0 but the options are "2 Chairs", "4 Chairs" … and the CFS prices are exact multiples → a set
+const hn = (n, price, cost) => ({ productId: '1242464', sku: `UD-1242464-${n}`, option: `${n} Chairs`, price, reqQty: 0, order: n, cost });
+const hnCfs = { products: [], variants: [hn(2, '139.99', '71.30'), hn(4, '279.98', '142.61'), hn(6, '419.97', '213.91')] };
+const hnShop = [2, 4, 6].map(n => ({ variantId: 'h' + n, productId: 'ph', sku: `UD-1242464-${n}`, title: 'Estepona', price: '1' }));
+assert.deepStrictEqual(P.plan('sale', { cfsPct: 10, shopifyPct: 15 }, hnCfs, hnShop).rows.map(r => r.newPrice), [149.99, 299.98, 449.97]);   // 139.99 → 148.22 → 149.99, then ×2, ×3
+assert.deepStrictEqual(P.plan('cost', { markup: 2 }, hnCfs, hnShop).rows.map(r => r.newPrice), [139.99, 279.98, 419.97]);   // 71.30 × 2 = 142.6 → 139.99
+// a measurement or a size is NOT a set even when the numbers happen to line up (180cm 899.99 → 200cm 999.99)
+const mir = P.plan('sale', { cfsPct: 0, shopifyPct: 0 }, { products: [], variants: [
+  { productId: '5', sku: 'UD-5-1', option: '180cm Table', price: '899.99', reqQty: 0 }, { productId: '5', sku: 'UD-5-2', option: '200cm Table', price: '999.99', reqQty: 0 }] },
+  [1, 2].map(n => ({ variantId: 'm' + n, productId: 'pm', sku: `UD-5-${n}`, title: 'Table', price: '1' }))).rows;
+assert.deepStrictEqual(mir.map(r => [r.newPrice, r.role]), [[899.99, 'Single'], [999.99, 'Single']]);
+const seat = P.plan('sale', { cfsPct: 0, shopifyPct: 0 }, { products: [], variants: [
+  { productId: '6', sku: 'UD-6-1', option: '2 Seater', price: '400.00', reqQty: 0 }, { productId: '6', sku: 'UD-6-2', option: '3 Seater', price: '600.00', reqQty: 0 }] },
+  [1, 2].map(n => ({ variantId: 's' + n, productId: 'ps', sku: `UD-6-${n}`, title: 'Sofa', price: '1' }))).rows;
+assert.deepStrictEqual(seat.map(r => r.role), ['Single', 'Single']);
+// numbers in the option that do not scale with the price are not a set
+const odd = P.plan('sale', { cfsPct: 0, shopifyPct: 0 }, { products: [], variants: [
+  { productId: '7', sku: 'UD-7-1', option: '2 Chairs', price: '100.00', reqQty: 0 }, { productId: '7', sku: 'UD-7-2', option: '4 Chairs', price: '150.00', reqQty: 0 }] },
+  [1, 2].map(n => ({ variantId: 'o' + n, productId: 'po', sku: `UD-7-${n}`, title: 'Odd', price: '1' }))).rows;
+assert.deepStrictEqual(odd.map(r => r.role), ['Single', 'Single']);
 console.log('stockPricing tests passed');

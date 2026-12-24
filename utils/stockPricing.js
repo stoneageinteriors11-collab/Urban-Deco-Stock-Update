@@ -46,6 +46,27 @@ function checkParams(mode, p) {
   throw new Error('Unknown tab');
 }
 
+// "2 Chairs", "4 x Stools", "10 Chairs": the leading number is a quantity, unless it is a measurement ("180cm Table") or a size ("2 Seater")
+const NOT_QTY = /^(cm|mm|m|ft|foot|feet|in|inch|inches|kg|g|l|ltr|litre|litres|w|watt|watts|seater|seat|seats|door|doors|drawer|drawers|shelf|shelves|tier|tiers|piece|pieces)$/i;
+function optionQty(option) {
+  const m = String(option ?? '').match(/^\s*(\d+)\s*(?:x|×)?\s*([A-Za-z]+)/i);
+  return m && !NOT_QTY.test(m[2]) ? Number(m[1]) : 0;
+}
+/**
+ * The set quantity of each matched variant of one product: the file's reqQty when it has one, otherwise the number in the
+ * option text, and only when the CFS prices really are multiples of the first one (2 Chairs 139.99, 4 Chairs 279.98 …).
+ * Anything that is not a clean set gets 0 and is priced on its own.
+ */
+function setQuantities(list) {
+  const qty = list.map(r => Number(r._rec.reqQty) > 0 ? Number(r._rec.reqQty) : optionQty(r._rec.option));
+  if (qty.filter(q => q > 0).length < 2 || qty.some(q => q <= 0)) return list.map((r, i) => (Number(r._rec.reqQty) > 0 ? qty[i] : 0));
+  const first = list.map((r, i) => ({ r, q: qty[i] })).sort((a, b) => a.q - b.q)[0];
+  const base = positive(first.r._rec.price);
+  if (base === null) return list.map(() => 0);
+  const clean = list.every((r, i) => { const pr = positive(r._rec.price); return pr !== null && Math.abs(pr - base * qty[i] / first.q) <= 0.05 * Math.max(1, qty[i] / first.q); });
+  return clean ? qty : list.map((r, i) => (Number(r._rec.reqQty) > 0 ? qty[i] : 0));
+}
+
 /** CFS number → { before: the unrounded price, base: what it started from, source } */
 function calc(mode, p, rec) {
   if (mode === 'sale') {
@@ -84,6 +105,7 @@ function plan(mode, params, cfs, shopify) {
   }
 
   for (const list of byProduct.values()) {
+    setQuantities(list).forEach((q, i) => { list[i].reqQty = q; });
     const sets = list.filter(r => r.reqQty > 0).sort((a, b) => a.reqQty - b.reqQty || (Number(a._rec.order) || 0) - (Number(b._rec.order) || 0));
     const base = sets[0] || null;
     const bc = base ? calc(mode, p, base._rec) : null;
