@@ -10,6 +10,10 @@
  * rounded; every other set variant = base price × (its reqQty ÷ the base's reqQty). Variants with reqQty 0 (sizes) are
  * each calculated and rounded on their own.
  */
+// Cost tab only: a cost under £40 gets £30 added to the rounded price (every brand except Beehive)
+const LOW_COST = 40, LOW_COST_ADD = 30, NO_LOW_COST_ADD = ['beehive'];
+const lowCostAdd = (vendor, cost) => (cost < LOW_COST && !NO_LOW_COST_ADD.includes(String(vendor || '').toLowerCase().replace(/[^a-z]/g, '')) ? LOW_COST_ADD : 0);
+const fixedTxt = n => (Math.round(n * 100) / 100).toFixed(2);
 const cents = n => Math.round(n * 100) / 100;
 const num = v => { const t = String(v ?? '').replace(/[£,\s]/g, ''); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
 const positive = v => { const n = num(v); return n !== null && n > 0 ? n : null; };
@@ -84,7 +88,7 @@ function calc(mode, p, rec) {
  * shopify: [{ variantId, productId, sku, title, variantTitle, price }]  (active products of the brand)
  * → { rows, summary }
  */
-function plan(mode, params, cfs, shopify) {
+function plan(mode, params, cfs, shopify, { vendor = '' } = {}) {
   const p = checkParams(mode, params);
   const bySku = new Map();
   const withVariants = new Set(cfs.variants.map(v => String(v.productId)));
@@ -109,15 +113,26 @@ function plan(mode, params, cfs, shopify) {
     const sets = list.filter(r => r.reqQty > 0).sort((a, b) => a.reqQty - b.reqQty || (Number(a._rec.order) || 0) - (Number(b._rec.order) || 0));
     const base = sets[0] || null;
     const bc = base ? calc(mode, p, base._rec) : null;
-    const baseNew = bc ? roundOff(bc.before) : null;
+    const baseRound = bc ? roundOff(bc.before) : null;
+    // cost tab: the cost that was used is under £40 → £30 is added to the rounded price (not for Beehive)
+    const addBase = mode === 'cost' && bc ? lowCostAdd(vendor, bc.base) : 0;
+    const baseNew = baseRound === null ? null : cents(baseRound + addBase);
     for (const r of list) {
       const inSet = r.reqQty > 0;
       const c = inSet ? (r === base ? bc : (bc && { ...bc })) : calc(mode, p, r._rec);
       if (!c) { r.status = mode === 'sale' ? 'No CFS price' : 'No CFS cost'; r.reason = mode === 'sale' ? 'The CFS sale price is empty or 0' : 'Supplier Offer Cost, Supplier Cost and Cost Price are all empty or 0'; continue; }
       r.base = cents(c.base); r.source = c.source; r.before = cents(c.before);
-      if (!inSet) { r.newPrice = roundOff(c.before); r.role = 'Single'; }
-      else if (r === base) { r.newPrice = baseNew; r.role = sets.length > 1 ? `Base of the set (${r.reqQty})` : 'Single'; }
-      else { r.newPrice = cents(baseNew * r.reqQty / base.reqQty); r.role = `${r.reqQty} ÷ ${base.reqQty} × base price`; r.base = bc.base; r.before = cents(bc.before); }
+      const add = !inSet && mode === 'cost' ? lowCostAdd(vendor, c.base) : 0;
+      const note = a => (a ? `, +£${a} (cost under £${LOW_COST})` : '');
+      if (!inSet) { r.newPrice = cents(roundOff(c.before) + add); r.role = 'Single' + note(add); }
+      else if (r === base) { r.newPrice = baseNew; r.role = (sets.length > 1 ? `Base of the set (${r.reqQty})` : 'Single') + note(addBase); }
+      else { r.newPrice = cents(baseNew * r.reqQty / base.reqQty); r.role = `${r.reqQty} ÷ ${base.reqQty} × base price` + (addBase ? ` (base includes +£${addBase})` : ''); r.base = bc.base; r.before = cents(bc.before); }
+      // the reason is shown under the status and in the CSV
+      if (mode === 'cost') {
+        if (!inSet || r === base) {
+          if (c.base < LOW_COST) r.reason = (!inSet ? add : addBase) ? `Cost £${fixedTxt(c.base)} (${c.source}) is under £${LOW_COST}, so £${LOW_COST_ADD} was added to the rounded price` : `Cost £${fixedTxt(c.base)} is under £${LOW_COST}, but ${vendor} gets no extra`;
+        } else if (addBase) r.reason = `The base cost £${fixedTxt(bc.base)} is under £${LOW_COST}: the £${LOW_COST_ADD} is in the base price this is a multiple of`;
+      }
       r.diff = cents(r.newPrice - r.current);
       r.status = Math.abs(r.diff) < 0.005 ? 'Same' : 'Different';
     }
@@ -127,4 +142,4 @@ function plan(mode, params, cfs, shopify) {
   return { rows, summary: { total: rows.length, same: count('Same'), different: count('Different'), noPrice: count('No CFS price') + count('No CFS cost'), notInCfs: count('Not in CFS file') } };
 }
 
-module.exports = { roundOff, pickCost, plan, checkParams, num };
+module.exports = { LOW_COST, LOW_COST_ADD, lowCostAdd, roundOff, pickCost, plan, checkParams, num };

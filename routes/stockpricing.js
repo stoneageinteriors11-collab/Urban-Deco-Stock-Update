@@ -98,7 +98,7 @@ router.post('/preview', async (req, res) => {
     const variants = clean(req.body.variants, ['productId', 'sku', 'option', 'price', 'offer', 'sup', 'cost', 'order', 'reqQty']);
     if (!products.length && !variants.length) throw new Error('No rows for this brand were found in the two files');
     const { variants: shop, cut, activeProducts } = await shopifyVariants(S.graphqlClient(), vendor);
-    const { rows, summary } = P.plan(mode, params, { products, variants }, shop);
+    const { rows, summary } = P.plan(mode, params, { products, variants }, shop, { vendor });
     const previewId = keepPreview({ mode, vendor, rows });
     res.json({ previewId, rows, summary, activeProducts, notes: cut.length ? [`${cut.length} product(s) have more than 40 variants, so some were not read: ${cut.slice(0, 5).join('; ')}`] : [], at: new Date().toISOString() });
   } catch (e) { logRunError('stock pricing: preview', {}, e); res.status(400).json({ error: e.message }); }

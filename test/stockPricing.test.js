@@ -71,4 +71,23 @@ const odd = P.plan('sale', { cfsPct: 0, shopifyPct: 0 }, { products: [], variant
   { productId: '7', sku: 'UD-7-1', option: '2 Chairs', price: '100.00', reqQty: 0 }, { productId: '7', sku: 'UD-7-2', option: '4 Chairs', price: '150.00', reqQty: 0 }] },
   [1, 2].map(n => ({ variantId: 'o' + n, productId: 'po', sku: `UD-7-${n}`, title: 'Odd', price: '1' }))).rows;
 assert.deepStrictEqual(odd.map(r => r.role), ['Single', 'Single']);
+// cost tab low-cost rule: cost under £40 → £30 added to the rounded price, every brand except Beehive
+const lowCfs = { products: [{ id: '1', sku: 'UD-1', cost: '30' }, { id: '2', sku: 'UD-2', offer: '0', sup: '0', cost: '40' }, { id: '3', sku: 'UD-3', offer: '39.99', sup: '90', cost: '90' }], variants: [] };
+const lowShop = [1, 2, 3].map(n => ({ variantId: 'l' + n, productId: 'pl' + n, sku: `UD-${n}`, title: 'P' + n, price: '1' }));
+const low = P.plan('cost', { markup: 2 }, lowCfs, lowShop, { vendor: 'Giner Y Colomer' }).rows;
+assert.deepStrictEqual(low.map(r => r.newPrice), [89.99, 79.99, 109.99]);   // 30×2=60→59.99+30 · 40×2=80→79.99 (not under 40) · 39.99×2=79.98→79.99+30
+assert(/\+£30/.test(low[0].role) && !/\+£/.test(low[1].role));
+const bee = P.plan('cost', { markup: 2 }, lowCfs, lowShop, { vendor: 'Beehive' }).rows;
+assert.deepStrictEqual(bee.map(r => r.newPrice), [59.99, 79.99, 79.99]);     // Beehive: no extra
+assert.deepStrictEqual(P.plan('sale', { cfsPct: 0, shopifyPct: 0 }, { products: [{ id: '1', sku: 'UD-1', price: '30' }], variants: [] }, [lowShop[0]], { vendor: 'X' }).rows.map(r => r.newPrice), [29.99]);   // sale tab untouched
+// a set: the extra goes on the base price, the other sizes are multiples of it
+const lowSet = { products: [], variants: [2, 4].map(n => ({ productId: '8', sku: `UD-8-${n}`, option: `${n} Chairs`, price: String(n * 10), reqQty: n, cost: String(n * 7.5) })) };
+const lowSetShop = [2, 4].map(n => ({ variantId: 'q' + n, productId: 'pq', sku: `UD-8-${n}`, title: 'Set', price: '1' }));
+assert.deepStrictEqual(P.plan('cost', { markup: 2 }, lowSet, lowSetShop, { vendor: 'X' }).rows.map(r => r.newPrice), [59.99, 119.98]);   // base: 15 × 2 = 30 → 29.99 + 30 = 59.99; 4 chairs = 2 × 59.99
+// the reason column says when the £30 rule was used
+assert(/under £40, so £30 was added/.test(low[0].reason), low[0].reason);
+assert.strictEqual(low[1].reason, '');                                   // cost 40: no rule, no reason
+assert(/Beehive gets no extra/.test(bee[0].reason), bee[0].reason);
+const setRows = P.plan('cost', { markup: 2 }, lowSet, lowSetShop, { vendor: 'X' }).rows;
+assert(/under £40, so £30 was added/.test(setRows[0].reason) && /multiple of/.test(setRows[1].reason), JSON.stringify(setRows.map(r => r.reason)));
 console.log('stockPricing tests passed');
