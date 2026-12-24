@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stock pricing</title>
+<style>
+  :root {
+    --bg: #0f1117; --surface: #1a1d27; --surface2: #222636; --border: #2e3248;
+    --accent: #6366f1; --accent-hover: #818cf8; --danger: #ef4444; --success: #22c55e;
+    --warning: #f59e0b; --info: #38bdf8; --text: #e2e8f0; --text-muted: #94a3b8; --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; padding: 24px 16px 80px; }
+  .container { max-width: 1300px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; flex-wrap: wrap; }
+  header .logo { width: 42px; height: 42px; background: var(--accent); border-radius: 10px; display: grid; place-items: center; font-size: 22px; }
+  header h1 { font-size: 20px; } header p { font-size: 13px; color: var(--text-muted); }
+  header a { margin-left: auto; color: var(--accent-hover); text-decoration: none; font-size: 13px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+  .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
+  .step { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 12px; }
+  .help { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .btn { border: none; border-radius: 8px; padding: 9px 16px; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; color: #fff; background: var(--accent); }
+  .btn:hover:not(:disabled) { background: var(--accent-hover); } .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.secondary { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  input[type=file] { background: var(--surface2); border: 1px dashed var(--border); border-radius: 8px; padding: 6px; color: var(--text-muted); font-size: 13px; min-width: 300px; }
+  input[type=file]::file-selector-button { border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; margin-right: 10px; background: var(--surface); color: var(--text); font-weight: 600; cursor: pointer; }
+  input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
+  label.chk { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; font-size: 13px; }
+  .options { display: grid; gap: 6px; margin-top: 12px; justify-items: start; }
+  .box { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-top: 14px; }
+  #uploadStatus { white-space: pre-line; margin-top: 10px; font-size: 13px; } #uploadStatus:empty { display: none; }
+  .ok { color: var(--success); }
+  .box:empty, #notes:empty, .log:empty { display: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow: auto; }
+  .chip { background: var(--surface2); border: 1px solid var(--border); border-radius: 20px; padding: 3px 6px 3px 10px; font-size: 12px; }
+  .chip button { background: none; border: 0; color: var(--text-muted); font-size: 11px; cursor: pointer; padding: 0 4px; }
+  .chip button:hover { color: var(--accent-hover); }
+  .muted { color: var(--text-muted); } .warn { color: var(--warning); } .bad { color: var(--danger); }
+  .wrap { max-height: 720px; overflow: auto; margin-top: 12px; }
+  .wrap:empty { display: none; }
+  .item { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; }
+  .item > label { display: flex; gap: 8px; align-items: center; padding: 9px 12px; background: var(--surface2); border-radius: 8px 8px 0 0; font-weight: 600; cursor: pointer; }
+  .item .notes { padding: 0 12px; }
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
+  .tile { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
+  .tile b { display: block; font-size: 22px; color: var(--text); }
+  .hidden { display: none; }
+  .old { color: var(--text-muted); } .text { max-height: 110px; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
+  td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td:first-child { width: 130px; color: var(--text-muted); } td:nth-child(2) { width: 38%; }
+  input[type=text], textarea { width: 100%; background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font: inherit; margin-bottom: 4px; }
+  input[type=text]:focus, textarea:focus { outline: 1px solid var(--accent); }
+  .divider { border-top: 1px solid var(--border); margin: 18px 0 14px; }
+  #notes { margin-top: 10px; font-size: 13px; }
+  .log { white-space: pre-wrap; font: 12px ui-monospace, monospace; max-height: 320px; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+</style>
+<style>
+  td:first-child, td:nth-child(2), td:nth-child(3) { width: auto; color: var(--text); }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); }
+  .tag.Product { color: var(--info); } .tag.Variant { color: var(--warning); }
+  .Same { color: var(--success); } .Different { color: var(--warning); font-weight: 600; }
+  .wrap { max-height: 640px; }
+  button.tile { text-align: left; font: inherit; cursor: pointer; }
+  button.tile:hover { border-color: var(--accent-hover); } button.tile.on { border-color: var(--accent); background: rgba(99,102,241,.15); }
+</style>
+<style>
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tabs button { background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px 8px 0 0; padding: 9px 18px; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; }
+  .tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  input[type=number] { background: var(--surface2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font: inherit; width: 120px; }
+  .field { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
+  .how { background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.3); border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; }
+  .how ol, .how ul { margin: 6px 0 0 20px; } .how li { margin: 2px 0; }
+  .Different { color: var(--warning); font-weight: 600; }
+  .NoCFSprice, .NoCFScost, .NotinCFSfile { color: var(--text-muted); }
+  .bar { height: 6px; background: var(--surface2); border-radius: 4px; overflow: hidden; margin-top: 8px; } .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="logo">£</div>
+    <div>
+      <h1>Stock pricing</h1>
+      <p>Works out Shopify prices for a brand from the CFS Froogle files, and updates them</p>
+    </div>
+    <a href="/">← Back to Urban Deco tool</a>
+  </header>
+
+  <div class="card">
+    <div class="card-title"><span class="step">1</span> CFS files and brand</div>
+    <p class="help"><b>CSV mode.</b> Choose the two CFS Froogle files (products and variants). They are read in your browser — the big files are not uploaded. Only brands that exist in Shopify are kept. <span class="muted">(API mode will be added later.)</span></p>
+    <div class="row">
+      <label class="field">Froogle products file <input type="file" id="fProducts" accept=".csv"></label>
+      <label class="field">Froogle variants file <input type="file" id="fVariants" accept=".csv"></label>
+      <button class="btn" id="btnRead" style="align-self:end">Read the files</button>
+    </div>
+    <div class="bar hidden" id="bar"><div id="barFill"></div></div>
+    <div class="muted" id="readStatus" style="margin-top:10px"></div>
+    <div class="row hidden" id="brandRow" style="margin-top:14px">
+      <label class="field">Brand <select id="brand"></select></label>
+      <span class="muted" id="brandInfo"></span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="calc">
+    <div class="card-title"><span class="step">2</span> Prices</div>
+    <div class="tabs"><button id="tabSale" class="on" type="button">Sale price</button><button id="tabCost" type="button">Cost markup</button></div>
+
+    <div id="paneSale">
+      <div class="how"><b>How the price is worked out</b>
+        <ol>
+          <li>Start from the CFS <b>Sale Price</b> (for a variant: the variant's <b>Price</b>).</li>
+          <li>Take off the <b>CFS %</b>: price × (1 − CFS %).</li>
+          <li>Divide out the <b>Shopify %</b>: ÷ (1 − Shopify %). For example 69.99, CFS 10%, Shopify 15% → 62.99 → 74.11.</li>
+          <li>Round to the nearest price ending in <b>9.99</b> (the team's sheet formula): 74.11 → <b>69.99</b>. A last digit of 5 or more rounds up (75.00 → 79.99).</li>
+        </ol>
+        <div class="muted" style="margin-top:6px">Sets (2 / 4 / 6 chairs): only the first variant in Shopify is worked out and rounded. The others are that price × (their quantity ÷ the first one's quantity). Size variants are each worked out and rounded on their own. "Disc Price" is not used.</div>
+      </div>
+      <div class="row">
+        <label class="field">CFS % <input type="number" id="cfsPct" value="10" min="0" max="99.99" step="0.01"></label>
+        <label class="field">Shopify % <input type="number" id="shopifyPct" value="15" min="0" max="99.99" step="0.01"></label>
+        <button class="btn" id="btnSale" style="align-self:end">Calculate prices</button>
+      </div>
+    </div>
+
+    <div id="paneCost" class="hidden">
+      <div class="how"><b>Which cost is used, and when</b>
+        <ol>
+          <li><b>Supplier Offer Cost</b> — used when it is above 0.</li>
+          <li><b>Supplier Cost</b> — used when the offer cost is empty or 0, and this is above 0.</li>
+          <li><b>Cost Price</b> — used when both of the above are empty or 0.</li>
+        </ol>
+        <div class="muted" style="margin-top:6px">A value of 0.00 counts as empty. If all three are empty the variant is shown as "No CFS cost" and is not changed. The table shows which of the three was used for each row.</div>
+        <div style="margin-top:8px"><b>Price</b> = cost × <b>markup</b>, then rounded to the nearest price ending in <b>9.99</b> (same formula as the other tab). Example: cost 200.00 × markup 2.5 = 500.00 → <b>499.99</b>.</div>
+        <div class="muted" style="margin-top:6px">Sets (2 / 4 / 6 chairs): only the first variant in Shopify is worked out from its cost and rounded. The others are that price × (their quantity ÷ the first one's quantity). Size variants are each worked out and rounded on their own.</div>
+      </div>
+      <div class="row">
+        <label class="field">Markup (cost × markup) <input type="number" id="markup" value="2.5" min="0.01" step="0.01"></label>
+        <button class="btn" id="btnCost" style="align-self:end">Calculate prices</button>
+      </div>
+    </div>
+
+    <div class="muted" id="status" style="margin-top:10px"></div>
+    <div id="notes"></div>
+    <div class="summary" id="summary"></div>
+  </div>
+
+  <div class="card hidden" id="results">
+    <div class="card-title">Prices</div>
+    <div class="row">
+      <label class="muted">Show <select id="show">
+        <option value="all">All</option><option value="Different">Different prices</option><option value="Same">Same price</option><option value="nopr">No CFS price / cost</option><option value="Not in CFS file">Not in the CFS files</option>
+      </select></label>
+      <input type="text" id="find" placeholder="Search product or SKU" style="max-width:280px;margin:0">
+      <span class="muted" id="count"></span>
+      <button class="btn secondary" id="btnCsv">⬇ Download (CSV)</button>
+    </div>
+    <div class="wrap" id="table"></div>
+  </div>
+
+  <div class="card hidden" id="actions">
+    <div class="card-title"><span class="step">3</span> Update Shopify prices</div>
+    <p class="help">Tick the rows with a <b>different price</b> (or the box in the table heading for all of them). Each ticked variant's Shopify price is set to the <b>New price</b> in the table. Only the price changes (not compare-at price, stock or title), and only for active products.</p>
+    <div class="row">
+      <span class="muted" id="selCount"></span>
+      <label class="chk"><input type="checkbox" id="dry" checked> Dry run (only checks, nothing changes)</label>
+      <button class="btn" id="btnApply" disabled>Update ticked prices</button>
+      <button class="btn secondary hidden" id="btnLog">⬇ Download log (CSV)</button>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="card hidden" id="undoCard">
+    <div class="card-title"><span class="step">4</span> Undo</div>
+    <p class="help">A live update downloads an undo file. Choose it here to put the old prices back (a price changed by someone since is left alone).</p>
+    <div class="row">
+      <input type="file" id="undoFile" accept=".json">
+      <button class="btn secondary" id="btnUndo">↩ Undo</button>
+    </div>
+    <div class="log" id="undoLog"></div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const gbp = n => (n === null || n === undefined ? '' : '£' + Number(n).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const cell = v => { const t = String(v ?? ''); return `"${(/^[=+@-]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+const save = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); };
+const say = (t, id = 'log') => { $(id).textContent += t + '\n'; $(id).scrollTop = $(id).scrollHeight; };
+
+// ── reading the big CSV files in the browser (streamed; only the wanted columns of the wanted rows are kept) ──
+async function readCsv(file, wanted, onRow, onProgress) {
+  const reader = file.stream().getReader(), dec = new TextDecoder();
+  let header = null, idx = {}, field = '', row = [], inQ = false, carry = '', read = 0;
+  const re = /["\r\n,]/g;
+  const emit = r => {
+    if (!header) { header = r; wanted.forEach(w => { idx[w] = header.indexOf(w); }); const missing = wanted.filter(w => idx[w] < 0); if (missing.length) throw new Error(`"${file.name}" has no column ${missing.join(', ')} — is it the right file?`); return; }
+    if (r.length <= 1 && !r[0]) return;
+    onRow(name => r[idx[name]]);
+  };
+  const feed = (text, last) => {
+    let pos = 0; const len = text.length;
+    while (pos < len) {
+      if (inQ) {
+        const q = text.indexOf('"', pos);
+        if (q < 0) { field += text.slice(pos); break; }
+        if (q === len - 1 && !last) { field += text.slice(pos, q); carry = '"'; break; }
+        field += text.slice(pos, q);
+        if (text[q + 1] === '"') { field += '"'; pos = q + 2; } else { inQ = false; pos = q + 1; }
+      } else {
+        re.lastIndex = pos; const m = re.exec(text);
+        if (!m) { field += text.slice(pos); break; }
+        field += text.slice(pos, m.index); pos = m.index + 1;
+        const ch = m[0];
+        if (ch === '"') inQ = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else { if (ch === '\r' && text[pos] === '\n') pos++; row.push(field); field = ''; const r = row; row = []; emit(r); }
+      }
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    read += value.length;
+    const text = carry + dec.decode(value, { stream: true }); carry = '';
+    feed(text, false);
+    onProgress(read / file.size);
+    await new Promise(r => setTimeout(r, 0));
+  }
+  feed(carry + '\n', true);
+}
+
+// Froogle brand → Shopify vendor (Humz is Urban Deco in Shopify)
+const ALIAS = { humz: 'Urban Deco' };
+let vendorOf = () => null;
+let prodRows = [], varRows = [];   // only brands that exist in Shopify
+let rows = [], previewId = '', stamp = '', mode = 'sale', lastVendor = '';
+const selected = new Set();
+
+$('btnRead').onclick = async () => {
+  const fp = $('fProducts').files[0], fv = $('fVariants').files[0];
+  if (!fp || !fv) { $('readStatus').innerHTML = '<span class="bad">Choose both files first (products and variants).</span>'; return; }
+  $('btnRead').disabled = true; $('bar').classList.remove('hidden'); $('brandRow').classList.add('hidden'); $('calc').classList.add('hidden');
+  try {
+    $('readStatus').textContent = 'Asking Shopify which brands it has…';
+    const vj = await (await fetch('/api/stock-pricing/vendors')).json();
+    if (vj.error) throw new Error(vj.error);
+    const byLower = new Map(vj.vendors.map(v => [v.toLowerCase(), v]));
+    vendorOf = brand => { const b = String(brand || '').trim().toLowerCase(); return ALIAS[b] || byLower.get(b) || null; };
+    prodRows = []; varRows = [];
+    const counts = new Map();
+    $('readStatus').textContent = 'Reading the products file…';
+    await readCsv(fp, ['Product Id', 'Brand', 'Shopify SKU', 'Sale Price', 'Supplier Cost', 'Supplier Offer Cost', 'Cost Price'], g => {
+      const vendor = vendorOf(g('Brand')); if (!vendor) return;
+      prodRows.push({ vendor, id: g('Product Id'), sku: g('Shopify SKU'), price: g('Sale Price'), sup: g('Supplier Cost'), offer: g('Supplier Offer Cost'), cost: g('Cost Price') });
+      const c = counts.get(vendor) || { p: 0, v: 0 }; c.p++; counts.set(vendor, c);
+    }, f => { $('barFill').style.width = (f * 50) + '%'; });
+    $('readStatus').textContent = 'Reading the variants file…';
+    await readCsv(fv, ['Product Id', 'Brand', 'Shopify SKU', 'Option', 'Price', 'DisplayOrder', 'CostPrice', 'Supplier Cost', 'Supplier Offer Cost', 'reqQty'], g => {
+      const vendor = vendorOf(g('Brand')); if (!vendor) return;
+      varRows.push({ vendor, productId: g('Product Id'), sku: g('Shopify SKU'), option: g('Option'), price: g('Price'), order: g('DisplayOrder'), cost: g('CostPrice'), sup: g('Supplier Cost'), offer: g('Supplier Offer Cost'), reqQty: g('reqQty') });
+      const c = counts.get(vendor) || { p: 0, v: 0 }; c.v++; counts.set(vendor, c);
+    }, f => { $('barFill').style.width = (50 + f * 50) + '%'; });
+    const vendors = [...counts.keys()].sort((a, b) => a.localeCompare(b));
+    if (!vendors.length) throw new Error('None of the brands in these files exist in Shopify. Are these the right files?');
+    $('brand').innerHTML = '<option value="">— choose a brand —</option>' + vendors.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    $('readStatus').innerHTML = `<span class="ok">Read ${prodRows.length.toLocaleString()} products and ${varRows.length.toLocaleString()} variants of ${vendors.length} brand(s) that exist in Shopify.</span>`;
+    $('brandRow').classList.remove('hidden');
+  } catch (e) { $('readStatus').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  $('btnRead').disabled = false; $('bar').classList.add('hidden');
+};
+$('brand').onchange = () => {
+  const v = $('brand').value;
+  $('calc').classList.toggle('hidden', !v);
+  $('brandInfo').textContent = v ? `${prodRows.filter(r => r.vendor === v).length.toLocaleString()} products, ${varRows.filter(r => r.vendor === v).length.toLocaleString()} variants in the files` : '';
+  $('results').classList.add('hidden'); $('actions').classList.add('hidden'); $('undoCard').classList.add('hidden'); $('summary').innerHTML = $('notes').innerHTML = ''; $('status').textContent = '';
+};
+
+// ── tabs ──
+function setTab(m) {
+  mode = m;
+  $('tabSale').classList.toggle('on', m === 'sale'); $('tabCost').classList.toggle('on', m === 'cost');
+  $('paneSale').classList.toggle('hidden', m !== 'sale'); $('paneCost').classList.toggle('hidden', m !== 'cost');
+  $('results').classList.add('hidden'); $('actions').classList.add('hidden'); $('summary').innerHTML = $('notes').innerHTML = ''; $('status').textContent = '';
+}
+$('tabSale').onclick = () => setTab('sale'); $('tabCost').onclick = () => setTab('cost');
+
+async function stream(url, body, onEvent) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'HTTP ' + res.status);
+  const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '', last = null;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      if (chunk.startsWith('data: ')) { last = JSON.parse(chunk.slice(6)); onEvent(last); }
+    }
+  }
+  if (!last || last.type === 'error') throw new Error(last?.message || 'Lost the connection');
+  return last;
+}
+
+async function calculate() {
+  const vendor = $('brand').value; if (!vendor) return;
+  const params = mode === 'sale' ? { cfsPct: $('cfsPct').value, shopifyPct: $('shopifyPct').value } : { markup: $('markup').value };
+  $('btnSale').disabled = $('btnCost').disabled = true; $('status').textContent = 'Reading the active products of this brand in Shopify…'; $('notes').innerHTML = $('summary').innerHTML = '';
+  try {
+    const sj = await (await fetch('/api/stock-pricing/skus?vendor=' + encodeURIComponent(vendor))).json();
+    if (sj.error) throw new Error(sj.error);
+    const inShop = new Set(sj.skus);
+    const variants = varRows.filter(r => r.vendor === vendor && inShop.has(r.sku));
+    const products = prodRows.filter(r => r.vendor === vendor && inShop.has(r.sku));
+    // a product's variants must all be sent so the right ones are chosen as the base
+    $('status').textContent = 'Calculating…';
+    const res = await fetch('/api/stock-pricing/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, vendor, params, products, variants }) });
+    const done = await res.json();
+    if (!res.ok) throw new Error(done.error || 'HTTP ' + res.status);
+    rows = done.rows; previewId = done.previewId; stamp = done.at; lastVendor = vendor;
+    const s = done.summary, tile = (n, t, f) => `<button class="tile" data-show="${f}"><b>${n ?? '–'}</b>${t}</button>`;
+    $('summary').innerHTML = tile(s.total, 'active variants in Shopify', 'all') + tile(s.different, 'different price', 'Different') + tile(s.same, 'same price', 'Same') + tile(s.noPrice, mode === 'sale' ? 'no CFS price' : 'no CFS cost', 'nopr') + tile(s.notInCfs, 'not in the CFS files', 'Not in CFS file');
+    $('notes').innerHTML = `<p class="help">Shopify has <b>${done.activeProducts}</b> active ${esc(vendor)} products. Drafts and archived products are not included.</p>` + (done.notes || []).map(n => `<p class="warn">${esc(n)}</p>`).join('');
+    $('status').textContent = `Done · ${new Date(stamp).toLocaleString('en-GB')}`;
+    selected.clear(); $('results').classList.remove('hidden'); $('actions').classList.remove('hidden'); $('undoCard').classList.remove('hidden'); draw();
+  } catch (e) { $('status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+  $('btnSale').disabled = $('btnCost').disabled = false;
+}
+$('btnSale').onclick = $('btnCost').onclick = calculate;
+
+function render() {
+  const want = $('show').value, q = $('find').value.trim().toLowerCase();
+  document.querySelectorAll('.tile').forEach(t => t.classList.toggle('on', t.dataset.show === want));
+  const list = rows.filter(r => (want === 'all' || r.status === want || (want === 'nopr' && /^No CFS/.test(r.status))) && (!q || `${r.title} ${r.variantTitle} ${r.sku}`.toLowerCase().includes(q)));
+  $('count').textContent = `${list.length} variants`;
+  const costLabel = mode === 'sale' ? 'CFS sale price' : 'Cost used';
+  $('table').innerHTML = !list.length ? '<p class="muted">Nothing to show.</p>' : `<table><tr><th><input type="checkbox" id="pickAll" title="Tick all rows with a different price shown here"></th><th>Product</th><th>SKU</th><th>Role</th><th class="n">${costLabel}</th><th class="n">${mode === 'sale' ? 'After % (unrounded)' : 'Cost × markup (unrounded)'}</th><th class="n">New price</th><th class="n">Shopify now</th><th class="n">Difference</th><th>Status</th></tr>${
+    list.map(r => `<tr><td>${r.status === 'Different' ? `<input type="checkbox" data-sku="${esc(r.sku)}" ${selected.has(r.sku) ? 'checked' : ''}>` : ''}</td><td>${esc(r.title)}${r.variantTitle ? `<div class="muted">${esc(r.variantTitle)}</div>` : ''}</td><td>${esc(r.sku)}</td><td class="muted">${esc(r.role)}</td><td class="n">${gbp(r.base)}${r.source && mode === 'cost' ? `<div class="muted">${esc(r.source)}</div>` : ''}</td><td class="n">${gbp(r.before)}</td><td class="n"><b>${gbp(r.newPrice)}</b></td><td class="n">${gbp(r.current)}</td><td class="n">${r.diff === null ? '' : (r.diff > 0 ? '+' : '') + gbp(r.diff).replace('£-', '-£')}</td><td class="${esc(r.status.replace(/ /g, ''))}">${esc(r.status)}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}</td></tr>`).join('')}</table>`;
+}
+function counted() {
+  const n = selected.size;
+  $('selCount').textContent = n ? `${n} variant(s) ticked` : 'Nothing ticked yet';
+  $('btnApply').disabled = !n;
+  const boxes = [...document.querySelectorAll('#table [data-sku]')], pick = $('pickAll');
+  if (pick) { pick.checked = boxes.length > 0 && boxes.every(b => b.checked); pick.disabled = !boxes.length; }
+}
+function draw() { render(); counted(); }
+$('show').onchange = $('find').oninput = draw;
+$('table').onchange = e => {
+  if (e.target.id === 'pickAll') document.querySelectorAll('#table [data-sku]').forEach(b => { b.checked = e.target.checked; e.target.checked ? selected.add(b.dataset.sku) : selected.delete(b.dataset.sku); });
+  else if (e.target.dataset.sku) e.target.checked ? selected.add(e.target.dataset.sku) : selected.delete(e.target.dataset.sku);
+  counted();
+};
+$('summary').onclick = e => { const b = e.target.closest('.tile'); if (!b) return; $('show').value = b.dataset.show; draw(); $('results').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+
+let runLog = '', logName = '';
+$('btnLog').onclick = () => save(logName, runLog, 'text/csv;charset=utf-8');
+$('btnApply').onclick = async () => {
+  const dryRun = $('dry').checked, skus = rows.filter(r => selected.has(r.sku) && r.status === 'Different').map(r => r.sku);
+  if (!skus.length) return;
+  if (!dryRun && !confirm(`Change the price of ${skus.length} variant(s) in the live store to the New price shown?`)) return;
+  $('btnApply').disabled = true; $('log').textContent = ''; $('btnLog').classList.add('hidden');
+  const results = [], undo = [];
+  try {
+    await stream('/api/stock-pricing/apply', { previewId, skus, dryRun }, e => {
+      if (e.type === 'undo-entry') undo.push(e.entry);
+      if (e.type === 'progress') { say(`${e.done}/${e.total} ${e.row.status}: ${e.row.sku} ${e.row.title ? '· ' + e.row.title + ' ' : ''}${e.row.message}`); results.push(e.row); }
+      if (e.type === 'done') say(e.message);
+    });
+  } catch (err) { say(`Stopped: ${err.message}`); }
+  if (undo.length) save(`stock-pricing-undo-${Date.now()}.json`, JSON.stringify({ entries: undo }), 'application/json');
+  if (results.length) {
+    runLog = '\ufeff' + [['SKU', 'Product', 'Price before', 'Price after', 'Result', 'Details'], ...results.map(r => [r.sku, r.title, r.before, r.after, r.status, r.message])].map(r => r.map(cell).join(',')).join('\r\n');
+    logName = `stock-pricing-${dryRun ? 'dry-run' : 'update'}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.csv`;
+    $('btnLog').classList.remove('hidden'); save(logName, runLog, 'text/csv;charset=utf-8');
+  }
+  if (!dryRun) say('Press "Calculate prices" again to see the new prices.');
+  counted();
+};
+$('btnUndo').onclick = async () => {
+  const f = $('undoFile').files[0]; if (!f) return say('Choose the undo file first.', 'undoLog');
+  let entries;
+  try { entries = JSON.parse(await f.text()).entries; } catch (_) { return say('That is not an undo file.', 'undoLog'); }
+  if (!Array.isArray(entries) || !entries.length) return say('The file has no price entries.', 'undoLog');
+  if (!confirm(`Put ${entries.length} price(s) back to what they were?`)) return;
+  $('undoLog').textContent = ''; $('btnUndo').disabled = true;
+  try { await stream('/api/stock-pricing/undo', { entries }, e => { if (e.type === 'progress') say(`${e.done}/${e.total} ${e.row.status}: ${e.row.sku} ${e.row.message}`, 'undoLog'); if (e.type === 'done') say(e.message, 'undoLog'); }); }
+  catch (err) { say(`Stopped: ${err.message}`, 'undoLog'); }
+  $('btnUndo').disabled = false;
+};
+$('btnCsv').onclick = () => {
+  const head = ['SKU', 'Product', 'Variant', 'Role', mode === 'sale' ? 'CFS sale price' : 'Cost used', 'Cost source', 'Unrounded', 'New price', 'Shopify now', 'Difference', 'Status', 'Reason'];
+  const body = rows.map(r => [r.sku, r.title, r.variantTitle, r.role, r.base, r.source, r.before, r.newPrice, r.current, r.diff, r.status, r.reason]);
+  save(`stock-pricing-${mode}-${lastVendor.replace(/\W+/g, '-')}-${stamp.slice(0, 16).replace(/[:T]/g, '-')}.csv`, '\ufeff' + [head, ...body].map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+};
+</script>
+</body>
+</html>

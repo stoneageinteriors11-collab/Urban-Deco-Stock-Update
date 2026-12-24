@@ -1,0 +1,108 @@
+/**
+ * Stock pricing: the Shopify price for one brand from the CFS "Froogle" files.
+ *
+ *   Tab 1 (sale price):  CFS Sale Price × (1 − CFS %) ÷ (1 − Shopify %), then the round-off
+ *   Tab 2 (cost):        cost × markup, then the round-off
+ *                        cost = Supplier Offer Cost, else Supplier Cost, else Cost Price (0 / empty counts as empty)
+ *
+ * Round-off = the team's sheet formula  =(X - MOD(X,10) + IF(MOD(X,10)>=5,9,-1)) + 0.99  (nearest price ending 9.99).
+ * Sets (a chair sold as 2 / 4 / 6 …): only the BASE variant (the lowest reqQty that is in Shopify) is calculated and
+ * rounded; every other set variant = base price × (its reqQty ÷ the base's reqQty). Variants with reqQty 0 (sizes) are
+ * each calculated and rounded on their own.
+ */
+const cents = n => Math.round(n * 100) / 100;
+const num = v => { const t = String(v ?? '').replace(/[£,\s]/g, ''); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
+const positive = v => { const n = num(v); return n !== null && n > 0 ? n : null; };
+
+/** The sheet's formula. A price under £5 would come out negative, so it becomes 4.99. */
+function roundOff(x) {
+  if (!(x > 0)) return null;
+  const m = x % 10;
+  const v = cents(x - m + (m >= 5 ? 9 : -1) + 0.99);
+  return v > 0 ? v : 4.99;
+}
+
+/** Supplier Offer Cost, then Supplier Cost, then Cost Price; a 0 or empty value is skipped */
+function pickCost({ offer, sup, cost } = {}) {
+  for (const [value, source] of [[offer, 'Supplier Offer Cost'], [sup, 'Supplier Cost'], [cost, 'Cost Price']]) {
+    const n = positive(value);
+    if (n !== null) return { value: n, source };
+  }
+  return { value: null, source: '' };
+}
+
+function checkParams(mode, p) {
+  if (mode === 'sale') {
+    const c = num(p.cfsPct), s = num(p.shopifyPct);
+    if (c === null || c < 0 || c >= 100) throw new Error('CFS % must be a number from 0 to 99.99');
+    if (s === null || s < 0 || s >= 100) throw new Error('Shopify % must be a number from 0 to 99.99');
+    return { cfsPct: c, shopifyPct: s };
+  }
+  if (mode === 'cost') {
+    const m = num(p.markup);
+    if (m === null || m <= 0) throw new Error('Markup must be a number above 0 (cost × markup = price)');
+    return { markup: m };
+  }
+  throw new Error('Unknown tab');
+}
+
+/** CFS number → { before: the unrounded price, base: what it started from, source } */
+function calc(mode, p, rec) {
+  if (mode === 'sale') {
+    const base = positive(rec.price);
+    if (base === null) return null;
+    return { base, source: 'Sale Price', before: base * (1 - p.cfsPct / 100) / (1 - p.shopifyPct / 100) };
+  }
+  const c = pickCost(rec);
+  if (c.value === null) return null;
+  return { base: c.value, source: c.source, before: c.value * p.markup };
+}
+
+/**
+ * cfs:     { products: [{ id, sku, price, offer, sup, cost }], variants: [{ productId, sku, option, price, offer, sup, cost, order, reqQty }] }
+ * shopify: [{ variantId, productId, sku, title, variantTitle, price }]  (active products of the brand)
+ * → { rows, summary }
+ */
+function plan(mode, params, cfs, shopify) {
+  const p = checkParams(mode, params);
+  const bySku = new Map();
+  const withVariants = new Set(cfs.variants.map(v => String(v.productId)));
+  for (const v of cfs.variants) if (v.sku) bySku.set(v.sku, { ...v, kind: 'variant' });
+  for (const pr of cfs.products) if (pr.sku && !withVariants.has(String(pr.id))) bySku.set(pr.sku, { ...pr, kind: 'product', reqQty: 0 });
+
+  const rows = [], byProduct = new Map();
+  for (const s of shopify) {
+    const rec = s.sku ? bySku.get(s.sku) : null;
+    const row = { sku: s.sku || '', variantId: s.variantId, productId: s.productId, title: s.title, variantTitle: s.variantTitle || '',
+      current: cents(Number(s.price)), cfsOption: rec?.option || '', reqQty: rec ? Number(rec.reqQty) || 0 : 0,
+      base: null, source: '', before: null, newPrice: null, role: '', diff: null, status: '', reason: '' };
+    rows.push(row);
+    if (!rec) { row.status = 'Not in CFS file'; row.reason = s.sku ? 'This SKU is not in the CFS files for the chosen brand' : 'No SKU'; continue; }
+    row._rec = rec;
+    if (!byProduct.has(s.productId)) byProduct.set(s.productId, []);
+    byProduct.get(s.productId).push(row);
+  }
+
+  for (const list of byProduct.values()) {
+    const sets = list.filter(r => r.reqQty > 0).sort((a, b) => a.reqQty - b.reqQty || (Number(a._rec.order) || 0) - (Number(b._rec.order) || 0));
+    const base = sets[0] || null;
+    const bc = base ? calc(mode, p, base._rec) : null;
+    const baseNew = bc ? roundOff(bc.before) : null;
+    for (const r of list) {
+      const inSet = r.reqQty > 0;
+      const c = inSet ? (r === base ? bc : (bc && { ...bc })) : calc(mode, p, r._rec);
+      if (!c) { r.status = mode === 'sale' ? 'No CFS price' : 'No CFS cost'; r.reason = mode === 'sale' ? 'The CFS sale price is empty or 0' : 'Supplier Offer Cost, Supplier Cost and Cost Price are all empty or 0'; continue; }
+      r.base = cents(c.base); r.source = c.source; r.before = cents(c.before);
+      if (!inSet) { r.newPrice = roundOff(c.before); r.role = 'Single'; }
+      else if (r === base) { r.newPrice = baseNew; r.role = sets.length > 1 ? `Base of the set (${r.reqQty})` : 'Single'; }
+      else { r.newPrice = cents(baseNew * r.reqQty / base.reqQty); r.role = `${r.reqQty} ÷ ${base.reqQty} × base price`; r.base = bc.base; r.before = cents(bc.before); }
+      r.diff = cents(r.newPrice - r.current);
+      r.status = Math.abs(r.diff) < 0.005 ? 'Same' : 'Different';
+    }
+  }
+  for (const r of rows) delete r._rec;
+  const count = s => rows.filter(r => r.status === s).length;
+  return { rows, summary: { total: rows.length, same: count('Same'), different: count('Different'), noPrice: count('No CFS price') + count('No CFS cost'), notInCfs: count('Not in CFS file') } };
+}
+
+module.exports = { roundOff, pickCost, plan, checkParams, num };
