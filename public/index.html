@@ -315,6 +315,7 @@
     /* ── Hidden ── */
     .hidden { display: none !important; }
   </style>
+<script src="/auth-guard.js"></script>
 </head>
 <body>
 <div class="container">
@@ -1035,7 +1036,7 @@
   }
 
   async function disconnect() {
-    await fetch('/auth/disconnect');
+    await fetch('/auth/disconnect', { method: 'POST' });
     setConnected(false);
   }
 

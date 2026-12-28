@@ -10,7 +10,7 @@ base="${RENDER_APP_URL%/}"
 
 echo "Waking Render…"
 for i in $(seq 1 12); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$base/api/images/feed/info" || true)
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$base/health" || true)
   echo "  wake try $i: HTTP $code"
   [ "$code" = "200" ] && break
   sleep 30

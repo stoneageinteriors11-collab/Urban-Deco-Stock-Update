@@ -187,7 +187,7 @@ Render wipes the disk on every restart, so a file kept only on disk would vanish
 1. Theme first: replace `structured-data-product.liquid` and `doc-head-social.liquid` in the live theme (delivered 28 Dec).
 2. Add `read_discounts` to `SCOPES` on Render too (`routes/auth.js` reads it from there; its built-in default list needs the same addition). Deploy the new app scopes, then approve `read_discounts` by reconnecting the app. If the token on Render changes, update `SHOPIFY_ACCESS_TOKEN` / `SHOPIFY_API_TOKEN`.
 3. Render environment: add `GOOGLE_FEED_KEY` (long random text, different from `CRON_SECRET`).
-4. Merchant Center: turn on the "Advanced data source management" add-on, then Data sources > Supplemental sources > Add supplemental product data > link to a file. Paste the link, set Daily 05:00 UTC, link it to the Simprosys source.
+4. Merchant Center: turn on the "Advanced data source management" add-on, then Data sources > Supplemental sources > Add supplemental product data > link to a file. Paste the link, set Daily 05:00 UTC, link it to PRODUCTS SOURCE 1 (the file source with `shopify_GB_...` IDs; 15,116 products on 28 Dec). Do not link it to "Simprosys Feed (Merchant API)", which uses SKU IDs, or to "Shopify App API". Those two are duplicates the owner is reviewing.
 5. Remove the manually uploaded BOX15 file if it was added, so two files don't compete.
 6. End dates on discounts are optional. The owner usually does NOT set one, so the tool must work fully without it: each daily build moves the 96 hour expiry forward while the discount is active.
 7. The owner always has an offer running: one sale is swapped for the next (BLACK15, PRE15, BOX15 ...), it is not switched off.

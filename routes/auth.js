@@ -3,6 +3,7 @@ const axios    = require('axios');
 const crypto   = require('crypto');
 const fs       = require('fs');
 const path     = require('path');
+const S        = require('../utils/session');
 
 const router   = express.Router();
 
@@ -39,70 +40,93 @@ function loadToken() {
   } catch { return null; }
 }
 
-// ── GET /auth ─────────────────────────────────────────────────────────────────
-// Starts the OAuth flow — redirects to Shopify
-router.get('/', (req, res) => {
-  const shop    = process.env.SHOPIFY_STORE;
-  const apiKey  = process.env.SHOPIFY_API_KEY;
-  const scopes  = process.env.SCOPES || 'read_products,write_products,read_locations,read_inventory,write_inventory,read_files,write_files,read_publications,write_publications';
-  const appUrl  = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
-  const redirect = `${appUrl}/auth/callback`;
-  const nonce   = crypto.randomBytes(16).toString('hex');
+// ── Helpers for the login and the reconnect ───────────────────────────────────
+const appUrl = () => (process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
+const storeHost = () => String(process.env.SHOPIFY_STORE || '').trim().toLowerCase();
+// Only a path on this site can be used to come back to (no //evil.com, no full addresses)
+const safeReturn = r => (typeof r === 'string' && /^\/(?![/\\])/.test(r) && !r.startsWith('/auth/') ? r : '/');
 
-  // Store nonce in memory (simple — fine for single-user internal tool)
-  global._shopifyNonce = nonce;
-
-  const authUrl = `https://${shop}/admin/oauth/authorize?` +
-    `client_id=${apiKey}&scope=${scopes}&redirect_uri=${encodeURIComponent(redirect)}&state=${nonce}`;
-
-  res.redirect(authUrl);
-});
-
-const escapeHtml = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-/** Shown once after reconnecting: the token to paste into Render, then on to the tool */
-function tokenPage(token) {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Shopify connected</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6e8ee;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6}
-code{display:block;margin:10px 0;padding:10px 12px;background:#1c1f2b;border-radius:8px;word-break:break-all;font-size:13px}
-button,a.btn{font:inherit;font-size:13px;padding:6px 14px;border-radius:8px;border:1px solid #4b5170;background:transparent;color:#e6e8ee;cursor:pointer;text-decoration:none;display:inline-block;margin-right:8px}</style></head><body>
-<h2>Shopify connected</h2>
-<p><b>Save this token now.</b> This page shows it once and it cannot be shown again. Render restarts wipe the saved copy, so add it in Render as <b>SHOPIFY_ACCESS_TOKEN</b>.</p>
-<code id="tok">${escapeHtml(token)}</code>
-<button onclick="navigator.clipboard.writeText(document.getElementById('tok').textContent).then(()=>this.textContent='Copied!')">Copy token</button>
-<a class="btn" href="/?connected=true">Continue to the tool</a>
-</body></html>`;
+/** Shopify's signature on the query string */
+function hmacOk(query, secret) {
+  if (!secret || !query.hmac) return false;
+  const params = Object.keys(query).filter(k => k !== 'hmac').sort().map(k => `${k}=${query[k]}`).join('&');
+  return S.safeEqual(crypto.createHmac('sha256', secret).update(params).digest('hex'), query.hmac);
 }
 
+/** Starts a round trip to Shopify: remember a one-time code in this browser's cookie, then go to Shopify */
+function toShopify(req, res, mode, returnTo) {
+  const sessionSecret = process.env.SESSION_SECRET;
+  const shop = storeHost(), apiKey = process.env.SHOPIFY_API_KEY;
+  if (!sessionSecret || !shop || !apiKey) return res.status(503).type('text/plain').send('Login is not set up: SESSION_SECRET, SHOPIFY_STORE and SHOPIFY_API_KEY must all be set on the server.');
+  const nonce = crypto.randomBytes(16).toString('hex');
+  S.setCookie(res, req, S.OAUTH_COOKIE, S.seal({ n: nonce, m: mode, r: returnTo }, sessionSecret, S.OAUTH_MS), S.OAUTH_MS);
+  const redirect = `${appUrl()}/auth/callback`;
+  // A staff login asks for the smallest scope and a per-user (online) token; a reconnect asks for the app's scopes
+  const scopes = mode === 'login' ? 'read_products'
+    : (process.env.SCOPES || 'read_products,write_products,read_locations,read_inventory,write_inventory,read_files,write_files,read_publications,write_publications');
+  const url = `https://${shop}/admin/oauth/authorize?client_id=${encodeURIComponent(apiKey)}&scope=${encodeURIComponent(scopes)}` +
+    `&redirect_uri=${encodeURIComponent(redirect)}&state=${nonce}` + (mode === 'login' ? '&grant_options%5B%5D=per-user' : '');
+  res.set('Cache-Control', 'no-store');
+  res.redirect(url);
+}
+
+// ── GET /auth/login ───────────────────────────────────────────────────────────
+// Staff login: sends the browser to Shopify for OUR store only. Open (it is the login).
+router.get('/login', (req, res) => toShopify(req, res, 'login', safeReturn(req.query.r)));
+
+// ── GET /auth ─────────────────────────────────────────────────────────────────
+// Reconnect the app (get a new access token). Needs a login (the check in server.js).
+router.get('/', (req, res) => toShopify(req, res, 'connect', '/'));
+
 // ── GET /auth/callback ────────────────────────────────────────────────────────
-// Shopify redirects here after the user approves
+// Shopify returns here for BOTH the staff login and the reconnect. The signed one-time cookie says which.
 router.get('/callback', async (req, res) => {
-  const { code, state, hmac, shop } = req.query;
+  const { code, state, shop } = req.query;
+  const sessionSecret = process.env.SESSION_SECRET;
+  if (!sessionSecret) return res.status(503).type('text/plain').send('SESSION_SECRET is not set on the server.');
 
-  // Validate state/nonce
-  if (state !== global._shopifyNonce) {
-    return res.status(403).send('Invalid state parameter. Please try connecting again.');
+  // the one-time code of this browser: used up on the first try, whatever the outcome
+  const pending = S.open(S.parseCookies(req.headers.cookie)[S.OAUTH_COOKIE], sessionSecret);
+  S.clearCookie(res, req, S.OAUTH_COOKIE);
+  const again = '<p><a href="/auth/login">Try logging in again</a></p>';
+  if (!pending || !state || !S.safeEqual(state, pending.n) || !code) {
+    return res.status(403).type('html').send('Invalid or expired login. ' + again);
   }
-
-  // Validate HMAC
+  if (!hmacOk(req.query, process.env.SHOPIFY_API_SECRET)) {
+    return res.status(403).type('html').send('The signature from Shopify did not check out. ' + again);
+  }
+  if (String(shop || '').toLowerCase() !== storeHost()) {
+    return res.status(403).type('html').send('This login is for a different store. ' + again);
+  }
   const secret = process.env.SHOPIFY_API_SECRET;
-  const params = Object.keys(req.query)
-    .filter(k => k !== 'hmac')
-    .sort()
-    .map(k => `${k}=${req.query[k]}`)
-    .join('&');
-  const digest = crypto.createHmac('sha256', secret).update(params).digest('hex');
-  if (digest !== hmac) {
-    return res.status(403).send('HMAC validation failed. Request may have been tampered with.');
+  const exchange = () => axios.post(`https://${storeHost()}/admin/oauth/access_token`, { client_id: process.env.SHOPIFY_API_KEY, client_secret: secret, code });
+
+  // ── staff login: confirm the person, then throw the per-user token away ──
+  if (pending.m === 'login') {
+    try {
+      const user = (await exchange()).data.associated_user;
+      if (!user || !user.email) return res.status(403).type('html').send('Shopify did not return a staff user for this login. ' + again);
+      const email = String(user.email).toLowerCase();
+      const allowed = String(process.env.ALLOWED_EMAILS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+      if (allowed.length && !allowed.includes(email)) {
+        console.warn('[login] refused: email not on ALLOWED_EMAILS');
+        return res.status(403).type('html').send('Your Shopify account is not allowed to use this tool. Ask the store owner to add you.');
+      }
+      const name = [user.first_name, user.last_name].filter(Boolean).join(' ') || email;
+      S.setCookie(res, req, S.SESSION_COOKIE, S.seal({ e: email, n: name }, sessionSecret, S.SESSION_MS), S.SESSION_MS);
+      res.set('Cache-Control', 'no-store');
+      return res.redirect(safeReturn(pending.r));
+    } catch (err) {
+      console.error('Login callback error:', err.response?.status || err.message);
+      return res.status(500).type('html').send('Could not log in with Shopify. ' + again);
+    }
   }
 
+  // ── reconnect: only for somebody who is already logged in ──
+  if (!S.getSession(req)) return res.status(403).type('html').send('Log in first, then reconnect. ' + again);
   try {
     // Exchange code for permanent access token
-    const tokenRes = await axios.post(`https://${shop}/admin/oauth/access_token`, {
-      client_id:     process.env.SHOPIFY_API_KEY,
-      client_secret: secret,
-      code,
-    });
+    const tokenRes = await exchange();
 
     const accessToken = tokenRes.data.access_token;
     saveToken(accessToken);
@@ -126,8 +150,21 @@ router.get('/status', (req, res) => {
   res.json({ connected: !!token });
 });
 
-// ── GET /auth/disconnect ──────────────────────────────────────────────────────
-router.get('/disconnect', (req, res) => {
+// ── GET /auth/me ──────────────────────────────────────────────────────────────
+// Who is logged in (shown in the page header)
+router.get('/me', (req, res) => res.json({ email: req.user?.email || '', name: req.user?.name || '' }));
+
+// ── POST /auth/logout ─────────────────────────────────────────────────────────
+router.post('/logout', (req, res) => { S.clearCookie(res, req, S.SESSION_COOKIE); res.json({ success: true }); });
+
+// ── GET /auth/logged-out ──────────────────────────────────────────────────────
+router.get('/logged-out', (req, res) => res.type('html').send(
+  '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Logged out</title></head>' +
+  '<body style="font-family:system-ui,sans-serif;background:#0f1117;color:#e6e8ee;max-width:480px;margin:80px auto;text-align:center">' +
+  '<h2>You are logged out</h2><p><a style="color:#818cf8" href="/auth/login">Log in again</a></p></body></html>'));
+
+// ── POST /auth/disconnect ─────────────────────────────────────────────────────
+router.post('/disconnect', (req, res) => {
   try { fs.unlinkSync(TOKEN_FILE); } catch (_) {}
   delete process.env.SHOPIFY_ACCESS_TOKEN;
   res.json({ success: true });

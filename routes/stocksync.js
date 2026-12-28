@@ -1371,7 +1371,7 @@ router.post('/calendar-sync', upload.single('froogleCsv'), async (req, res) => {
 // Secured with CRON_SECRET env var so only the cron job can call it.
 router.post('/scheduled-sync', async (req, res) => {
   const secret = process.env.CRON_SECRET;
-  if (secret && req.headers['x-cron-secret'] !== secret) {
+  if (!secret || !require('../utils/session').safeEqual(req.headers['x-cron-secret'], secret)) {
     return res.status(401).json({ error: 'Unauthorised' });
   }
 

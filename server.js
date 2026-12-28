@@ -1,12 +1,12 @@
 require('dotenv').config();
 const express = require('express');
-const cors    = require('cors');
 const path    = require('path');
 const fs      = require('fs');
 
 const uploadRoutes  = require('./routes/upload');
 const shopifyRoutes = require('./routes/shopify');
 const { router: authRoutes, loadToken } = require('./routes/auth');
+const { requireLogin, setupProblem } = require('./utils/requireLogin');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -21,15 +21,15 @@ const brandRoutes      = require('./routes/brandsync');   // Other Brands — st
 const brandImportRoutes = require('./routes/brandimport'); // Import new brand (CFS export → draft products)
 
 // ── Middleware ────────────────────────────────────────────────────────────────
-app.use(cors());
+// Render sits behind a proxy: needed so the login cookie is marked Secure
+app.set('trust proxy', 1);
+// The login check comes FIRST: before the body parsers, the HTML pages and every route
+app.use(requireLogin());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Load any previously saved OAuth token into memory on startup
-loadToken();
-// Brands added through "Import new brand" are saved in Shopify (shop metafield) — add them to the brand list
-require('./utils/brandStore').loadAtStartup();
+// (token and brand list are loaded in start(), below)
 
 // ── Routes ────────────────────────────────────────────────────────────────────
 app.use('/auth', authRoutes);
@@ -54,6 +54,17 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-app.listen(PORT, () => {
-  console.log(`✅ Variant Sync Tool running at http://localhost:${PORT}`);
-});
+function start() {
+  // Load any previously saved OAuth token into memory on startup
+  loadToken();
+  // Brands added through "Import new brand" are saved in Shopify (shop metafield) — add them to the brand list
+  require('./utils/brandStore').loadAtStartup();
+  const problem = setupProblem();
+  if (problem) console.error(`⛔ ${problem}`);
+  app.listen(PORT, () => {
+    console.log(`✅ Variant Sync Tool running at http://localhost:${PORT}`);
+  });
+}
+
+if (require.main === module) start();
+module.exports = app;

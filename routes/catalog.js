@@ -188,7 +188,7 @@ async function importJob(base, secret, dryRun) {
 
 router.post('/scheduled-update', async (req, res) => {
   const secret = process.env.CRON_SECRET;
-  if (secret && req.headers['x-cron-secret'] !== secret) return res.status(401).json({ error: 'Unauthorised' });
+  if (!secret || !require('../utils/session').safeEqual(req.headers['x-cron-secret'], secret)) return res.status(401).json({ error: 'Unauthorised' });
   if (running) return res.status(409).json({ error: 'A catalog update is already running' });
   running = true;
   const dryRun = req.body?.dryRun !== false && req.body?.dryRun !== 'false';
