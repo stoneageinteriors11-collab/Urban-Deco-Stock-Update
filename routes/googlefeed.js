@@ -22,8 +22,8 @@ const Q_DISCOUNTS = `query { discountNodes(first: 50, query: "status:active AND 
 const Q_PUBS = `query { publications(first: 25) { nodes { id name } } }`;
 const Q_COUNT = `query { productsCount(query: "status:active") { count } }`;
 const Q_PRODUCTS = `query p($after: String, $pub: ID!) { products(first: 15, after: $after, query: "status:active") { pageInfo { hasNextPage endCursor }
-  nodes { id status publishedOnPublication(publicationId: $pub) variants(first: 50) { pageInfo { hasNextPage endCursor } nodes { id price compareAtPrice } } } } }`;
-const Q_MORE = `query v($id: ID!, $after: String) { product(id: $id) { variants(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id price compareAtPrice } } } }`;
+  nodes { id status publishedOnPublication(publicationId: $pub) variants(first: 50) { pageInfo { hasNextPage endCursor } nodes { id price } } } } }`;
+const Q_MORE = `query v($id: ID!, $after: String) { product(id: $id) { variants(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id price } } } }`;
 const Q_COLLECTION = `query c($id: ID!, $after: String) { collection(id: $id) { products(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } } } }`;
 
 // ── the saved copy (shop metafields, in parts like the name book) ───────────────────────────────
@@ -91,7 +91,7 @@ async function readProducts(client, onProgress) {
         variants.push(...m.product.variants.nodes);
         more = m.product.variants.pageInfo.hasNextPage ? m.product.variants.pageInfo.endCursor : null;
       }
-      products.push({ id: n.id, status: n.status, published: n.publishedOnPublication, variants: variants.map(v => ({ id: v.id, price: v.price, compareAt: v.compareAtPrice })) });
+      products.push({ id: n.id, status: n.status, published: n.publishedOnPublication, variants: variants.map(v => ({ id: v.id, price: v.price })) });
     }
     if (onProgress) onProgress(products.length);
     after = d.products.pageInfo.hasNextPage ? d.products.pageInfo.endCursor : null;
@@ -150,7 +150,7 @@ async function runBuild({ publish, force = false }) {
     const text = G.fileText(items);
     const problems = G.safetyChecks({ items, offer, lastCount: st.mode === 'on' ? st.count : 0, readComplete: complete, force });
     if (!complete) problems[0].message += ` (read ${products.length} of ${expected} products)`;
-    const sample = items.slice(0, 20).map(i => ({ id: i.id, price: i.price / 100, sale: i.sale / 100, sendPrice: i.sendPrice }));
+    const sample = items.slice(0, 20).map(i => ({ id: i.id, price: i.price / 100, sale: i.sale / 100 }));
     const info = { title: offer.title, percent: offer.percent100 / 100 };
     if (problems.length) return { state: 'kept', published: false, offer: info, count: items.length, problems, notes, sample };
     if (publish) {

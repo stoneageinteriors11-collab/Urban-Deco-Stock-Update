@@ -101,8 +101,8 @@ function show(r, verb) {
   if (r.state === 'conflict' || r.state === 'kept') lines.push('<b>The last good file was kept.</b>');
   (r.notes || []).forEach(n => lines.push(`<span class="muted">${esc(n)}</span>`));
   $('msg').innerHTML = lines.join('<br>') + (r.problems || []).map(p => `<div class="warn bad">${esc(p.message)}</div>`).join('');
-  $('sample').innerHTML = (r.sample && r.sample.length) ? `<table><tr><th>Item id</th><th class="n">Shopify price</th><th class="n">Sale price</th><th>Also sends price</th></tr>${
-    r.sample.map(s => `<tr><td>${esc(s.id)}</td><td class="n">£${s.price.toFixed(2)}</td><td class="n">£${s.sale.toFixed(2)}</td><td>${s.sendPrice ? 'yes (compare-at product)' : ''}</td></tr>`).join('')}</table><p class="muted" style="margin-top:6px">First 20 items only.</p>` : '';
+  $('sample').innerHTML = (r.sample && r.sample.length) ? `<table><tr><th>Item id</th><th class="n">Shopify price</th><th class="n">Sale price</th></tr>${
+    r.sample.map(s => `<tr><td>${esc(s.id)}</td><td class="n">£${s.price.toFixed(2)}</td><td class="n">£${s.sale.toFixed(2)}</td></tr>`).join('')}</table><p class="muted" style="margin-top:6px">First 20 items only.</p>` : '';
 }
 
 async function run(path, body, verb, btn) {

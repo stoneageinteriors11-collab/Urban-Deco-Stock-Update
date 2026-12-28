@@ -13,7 +13,7 @@ const disc = (title, over = {}) => ({ id: 'd' + title, discount: Object.assign({
 const trade = disc('Trade Price - CFS', { context: { __typename: 'DiscountCustomers' } });
 
 const shop = { discounts: [trade, disc('BOX15')], members: ['gid://shopify/Product/1', 'gid://shopify/Product/2'], expected: 3, meta: {}, calls: [] };
-const variants = (pid, n) => Array.from({ length: n }, (_, i) => ({ id: `gid://shopify/ProductVariant/${pid}${i}`, price: '999.99', compareAtPrice: null }));
+const variants = (pid, n) => Array.from({ length: n }, (_, i) => ({ id: `gid://shopify/ProductVariant/${pid}${i}`, price: '999.99', }));
 shop.products = [
   { id: 'gid://shopify/Product/1', status: 'ACTIVE', publishedOnPublication: true, variants: { pageInfo: { hasNextPage: false }, nodes: variants(1, 2) } },
   { id: 'gid://shopify/Product/2', status: 'ACTIVE', publishedOnPublication: true, variants: { pageInfo: { hasNextPage: false }, nodes: variants(2, 1) } },
@@ -67,6 +67,7 @@ const reset = () => Object.assign(router._state, { loaded: false, text: '', mode
   assert(shop.meta.google_feed_meta && shop.meta.google_feed_part_0, 'a saved copy exists');
   const file = await (await get('/sale-prices.txt?key=feed-key-1')).text();
   assert.strictEqual(file.split('\n')[0], 'id\tsale_price\tsale_price_effective_date');
+  file.slice(0, -1).split('\n').forEach((row, n) => { const c = row.split('\t'); assert(c.length === 3 && c.every(x => x.trim() !== ''), `served file line ${n + 1} has a blank or extra cell: ${JSON.stringify(row)}`); });
   assert.strictEqual(file.trim().split('\n').length, 4);
   assert(/^shopify_GB_1_10\t850\.00 GBP\t/m.test(file));
   const status = await (await get('/status')).json();
@@ -111,6 +112,7 @@ const reset = () => Object.assign(router._state, { loaded: false, text: '', mode
   const row = offFile.trim().split('\n')[1].split('\t');
   assert(Date.parse(row[2].split('/')[1].replace('+0000', 'Z')) < Date.now(), 'the end date is in the past');
   assert.strictEqual(row[1], '850.00 GBP');
+  offFile.slice(0, -1).split('\n').forEach((r, n) => { const c = r.split('\t'); assert(c.length === 3 && c.every(x => x.trim() !== ''), `offer-off file line ${n + 1} has a blank or extra cell`); });
   assert.strictEqual((await (await post('/rebuild')).json()).state, 'no-offer');    // already off: nothing more to do
   assert.strictEqual((await (await get('/status')).json()).mode, 'off');
 

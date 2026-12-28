@@ -1,13 +1,15 @@
 /**
  * Google sale price feed: pure logic, no network calls (so it is easy to test).
  * Shopify keeps the normal price; a sitewide automatic discount (e.g. BOX15) is only applied at checkout.
- * Google needs a sale price, so this builds a small tab separated file: id, sale_price, dates (+ price for compare-at products).
+ * Google needs a sale price, so this builds a small tab separated file with exactly three columns:
+ * id, sale_price, sale_price_effective_date. Every cell is filled in; there are no other columns.
  */
 const HOURS = 3600 * 1000;
 const WINDOW_MS = 96 * HOURS;           // the sale price expires by itself 96 hours after a build
 const MAX_PERCENT = 50;                 // a bigger discount is not published automatically
 const COUNT_CHANGE = 0.2;               // more than 20% more or fewer items than the last build needs approval
 const COUNTRY = 'GB', CURRENCY = 'GBP';
+const FILE_COLUMNS = ['id', 'sale_price', 'sale_price_effective_date'];
 
 const idOf = gid => String(gid || '').split('/').pop();
 const penceOf = v => Math.round(parseFloat(v) * 100);
@@ -53,7 +55,7 @@ function pickOffer(nodes, now = Date.now()) {
 }
 
 /**
- * products: [{ id, status, published, variants: [{ id, price, compareAt }] }] (published = on the online store)
+ * products: [{ id, status, published, variants: [{ id, price }] }] (published = on the online store)
  * inCollections: Set of product ids that are in the discount's collection(s) (for a collection discount)
  * Only ACTIVE, published products in the discount's scope. Richmond Interiors etc. are simply not in the collection.
  */
@@ -69,10 +71,7 @@ function buildItems(offer, products, inCollections = new Set(), now = Date.now()
       if (!Number.isFinite(price)) continue;
       // a £0.00 variant (e.g. a package priced through its parts) cannot have a sale price: left out, and counted
       if (price <= 0) { (stats.zeroPrice = stats.zeroPrice || []).push(`${p.id} / ${v.id}`); continue; }
-      const compareAt = v.compareAt ? penceOf(v.compareAt) : 0;
-      items.push({ id: `shopify_${COUNTRY}_${idOf(p.id)}_${idOf(v.id)}`, productId: p.id, price, sale: salePence(price, offer.percent100),
-        // a real compare-at price: Simprosys sends it as the normal price, so the file also says what the page shows
-        sendPrice: compareAt > price, start, end });
+      items.push({ id: `shopify_${COUNTRY}_${idOf(p.id)}_${idOf(v.id)}`, productId: p.id, price, sale: salePence(price, offer.percent100), start, end });
     }
   }
   return items;
@@ -80,14 +79,8 @@ function buildItems(offer, products, inCollections = new Set(), now = Date.now()
 
 /** The text of the file Google downloads (tab separated, header first) */
 function fileText(items) {
-  const withPrice = items.some(i => i.sendPrice);
-  const head = ['id', 'sale_price', 'sale_price_effective_date'].concat(withPrice ? ['price'] : []);
-  const lines = [head.join('\t')];
-  for (const i of items) {
-    const row = [i.id, money(i.sale), `${when(i.start)}/${when(i.end)}`];
-    if (withPrice) row.push(i.sendPrice ? money(i.price) : '');
-    lines.push(row.join('\t'));
-  }
+  const lines = [FILE_COLUMNS.join('\t')];
+  for (const i of items) lines.push([i.id, money(i.sale), `${when(i.start)}/${when(i.end)}`].join('\t'));
   return lines.join('\n') + '\n';
 }
 
@@ -99,7 +92,8 @@ function offerOffText(lastText, now = Date.now()) {
   const lines = String(lastText || '').split('\n').filter(Boolean);
   if (lines.length < 2) return '';
   const range = `${when(now - 48 * HOURS)}/${when(now - 24 * HOURS)}`;
-  return [lines[0]].concat(lines.slice(1).map(l => { const c = l.split('\t'); c[2] = range; return c.join('\t'); })).join('\n') + '\n';
+  // always the three columns, even if an older saved file had more
+  return [FILE_COLUMNS.join('\t')].concat(lines.slice(1).map(l => { const c = l.split('\t'); return [c[0], c[1], range].join('\t'); })).join('\n') + '\n';
 }
 
 /** How many item rows a file text has */
@@ -122,4 +116,4 @@ function safetyChecks({ items, offer, lastCount = 0, readComplete = true, force 
   return out;
 }
 
-module.exports = { WINDOW_MS, MAX_PERCENT, COUNT_CHANGE, idOf, salePence, pickOffer, buildItems, fileText, offerOffText, countRows, safetyChecks, when, money };
+module.exports = { FILE_COLUMNS, WINDOW_MS, MAX_PERCENT, COUNT_CHANGE, idOf, salePence, pickOffer, buildItems, fileText, offerOffText, countRows, safetyChecks, when, money };

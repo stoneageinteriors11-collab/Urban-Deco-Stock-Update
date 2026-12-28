@@ -2,6 +2,26 @@
 const assert = require('assert');
 const G = require('../utils/googleFeed');
 
+/** Fails if the file has a blank cell, a missing or extra column, or stray blank lines */
+function assertNoBlankCells(text) {
+  assert(typeof text === 'string' && text.endsWith('\n') && !text.includes('\r'), 'one line per row, ending with a newline');
+  const rows = text.slice(0, -1).split('\n');
+  assert(rows.length >= 2, 'a header and at least one row');
+  rows.forEach((row, n) => {
+    const cells = row.split('\t');
+    assert.strictEqual(cells.length, 3, `line ${n + 1} must have exactly 3 columns, has ${cells.length}: ${JSON.stringify(row)}`);
+    cells.forEach((c, k) => assert(c.trim() !== '', `line ${n + 1}, column ${k + 1} is blank: ${JSON.stringify(row)}`));
+  });
+}
+// the checker itself must catch a blank cell, a missing column, an extra column and a blank line
+const H = 'id\tsale_price\tsale_price_effective_date';
+assert.throws(() => assertNoBlankCells(H + '\na\t1.00 GBP\t\n'), /blank/);
+assert.throws(() => assertNoBlankCells(H + '\na\t\td\n'), /blank/);
+assert.throws(() => assertNoBlankCells(H + '\na\t1.00 GBP\n'), /3 columns/);
+assert.throws(() => assertNoBlankCells(H + '\tprice\na\t1.00 GBP\td\t\n'), /3 columns/);
+assert.throws(() => assertNoBlankCells(H + '\n\na\t1.00 GBP\td\n'), /3 columns/);
+assertNoBlankCells(H + '\na\t1.00 GBP\td\n');
+
 // ── prices, worked out in whole pence ───────────────────────────────────────────────────────
 const sale = (price, pct) => G.salePence(Math.round(price * 100), pct * 100) / 100;
 assert.strictEqual(sale(999.99, 15), 850.00);
@@ -38,10 +58,10 @@ assert.strictEqual(G.pickOffer([{ id: 'x', discount: { __typename: 'DiscountAuto
 
 // ── items: active + online store + in the collection ────────────────────────────────────────
 const prod = (id, over = {}) => Object.assign({ id: 'gid://shopify/Product/' + id, status: 'ACTIVE', published: true,
-  variants: [{ id: 'gid://shopify/ProductVariant/' + id + '1', price: '999.99', compareAt: null }] }, over);
+  variants: [{ id: 'gid://shopify/ProductVariant/' + id + '1', price: '999.99'}] }, over);
 const products = [
-  prod(9509293195505, { variants: [{ id: 'gid://shopify/ProductVariant/47894113583345', price: '999.99', compareAt: null }] }),
-  prod(2, { variants: [{ id: 'gid://shopify/ProductVariant/21', price: '485.09', compareAt: '629.99' }, { id: 'gid://shopify/ProductVariant/22', price: '100.00', compareAt: '100.00' }] }),  // a real compare-at
+  prod(9509293195505, { variants: [{ id: 'gid://shopify/ProductVariant/47894113583345', price: '999.99' }] }),
+  prod(2, { variants: [{ id: 'gid://shopify/ProductVariant/21', price: '485.09' }, { id: 'gid://shopify/ProductVariant/22', price: '100.00' }] }),
   prod(3),                                    // not in the collection (e.g. Richmond Interiors)
   prod(4, { status: 'DRAFT' }),
   prod(5, { published: false }),              // not on the online store (e.g. the Toulon Cream bed)
@@ -50,7 +70,6 @@ const inCol = new Set(products.slice(0, 2).concat(products.slice(3)).map(x => x.
 const items = G.buildItems(box.discount && G.pickOffer([box], NOW).offer, products, inCol, NOW);
 assert.deepStrictEqual(items.map(i => i.id), ['shopify_GB_9509293195505_47894113583345', 'shopify_GB_2_21', 'shopify_GB_2_22']);
 assert.deepStrictEqual(items.map(i => i.sale), [85000, 41233, 8500]);
-assert.deepStrictEqual(items.map(i => i.sendPrice), [false, true, false]);     // only a compare-at HIGHER than the price counts
 
 // dates: start = the discount's start; end = 96 hours after the build (no end date on the discount)
 assert.strictEqual(items[0].start, Date.parse('2026-05-01T08:42:43Z'));
@@ -68,7 +87,7 @@ const byProduct = Object.assign({}, G.pickOffer([box], NOW).offer, { items: { ki
 assert.deepStrictEqual(G.buildItems(byProduct, products, new Set(), NOW).map(i => i.id), ['shopify_GB_3_31']);
 
 // a £0.00 variant is left out (and counted) instead of blocking the whole build
-const zero = { id: 'gid://shopify/Product/7', status: 'ACTIVE', published: true, variants: [{ id: 'gid://shopify/ProductVariant/70', price: '0.00', compareAt: null }, { id: 'gid://shopify/ProductVariant/71', price: '100.00', compareAt: null }] };
+const zero = { id: 'gid://shopify/Product/7', status: 'ACTIVE', published: true, variants: [{ id: 'gid://shopify/ProductVariant/70', price: '0.00' }, { id: 'gid://shopify/ProductVariant/71', price: '100.00' }] };
 const stats = {};
 const withZero = G.buildItems(Object.assign({}, G.pickOffer([box], NOW).offer, { items: { kind: 'all' } }), [zero], new Set(), NOW, stats);
 assert.deepStrictEqual(withZero.map(i => i.id), ['shopify_GB_7_71']);
@@ -77,10 +96,12 @@ assert.strictEqual(stats.zeroPrice.length, 1);
 // ── the file ────────────────────────────────────────────────────────────────────────────────
 const text = G.fileText(items);
 const lines = text.trim().split('\n');
-assert.strictEqual(lines[0], 'id\tsale_price\tsale_price_effective_date\tprice');
-assert.strictEqual(lines[1], 'shopify_GB_9509293195505_47894113583345\t850.00 GBP\t2026-05-01T08:42+0000/2027-01-01T12:00+0000\t');
-assert.strictEqual(lines[2].split('\t')[3], '485.09 GBP');                    // the compare-at product also says its normal price
-assert.strictEqual(G.fileText(items.filter(i => !i.sendPrice)).split('\n')[0], 'id\tsale_price\tsale_price_effective_date');   // no price column when nobody needs it
+assert.strictEqual(lines[0], 'id\tsale_price\tsale_price_effective_date');                       // exactly these three columns, no price column
+assert.strictEqual(lines[1], 'shopify_GB_9509293195505_47894113583345\t850.00 GBP\t2026-05-01T08:42+0000/2027-01-01T12:00+0000');
+assert.strictEqual(lines[2].split('\t')[1], '412.33 GBP');                                      // the item that used to carry a compare-at price
+// the file must not contain a single blank cell: every line has exactly 3 filled-in cells
+assertNoBlankCells(text);
+assert.deepStrictEqual(G.FILE_COLUMNS, ['id', 'sale_price', 'sale_price_effective_date']);
 assert.strictEqual(G.countRows(text), 3);
 
 // offer off: the same items with end dates in the past
@@ -89,7 +110,11 @@ const offLines = off.trim().split('\n');
 assert.strictEqual(offLines.length, 4);
 assert.strictEqual(offLines[1].split('\t')[2], '2026-12-26T12:00+0000/2026-12-27T12:00+0000');
 assert.strictEqual(offLines[1].split('\t')[1], '850.00 GBP');
-assert.strictEqual(offLines[2].split('\t')[3], '485.09 GBP');
+assertNoBlankCells(off);
+// an older saved file that still has a (blank) price column comes out with three columns and no blank cell
+const oldFile = 'id\tsale_price\tsale_price_effective_date\tprice\nshopify_GB_1_2\t850.00 GBP\t2026-05-01T08:42+0000/2027-01-01T12:00+0000\t\nshopify_GB_3_4\t85.00 GBP\t2026-05-01T08:42+0000/2027-01-01T12:00+0000\t100.00 GBP\n';
+assertNoBlankCells(G.offerOffText(oldFile, NOW));
+assert.strictEqual(G.offerOffText(oldFile, NOW).split('\n')[0], 'id\tsale_price\tsale_price_effective_date');
 assert.strictEqual(G.offerOffText('', NOW), '');
 assert.strictEqual(G.offerOffText('id\tsale_price\n', NOW), '');
 
