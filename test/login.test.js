@@ -128,6 +128,18 @@ function allRoutes(stack = app._router.stack, prefix = '', out = []) {
   assert.strictEqual((await call('GET', '/auth/callback?' + q() + '0', { cookie: oauth })).status, 403);           // signature no longer matches
   assert.strictEqual((await call('GET', '/auth/callback?' + signed({ code: 'abc', shop: 'other.myshopify.com', state, timestamp: '1' }), { cookie: oauth })).status, 403);
   assert.strictEqual(exchanges, 0, 'nothing may be exchanged with Shopify before every check passes');
+  // the store's permanent address is refused until it is listed as an alias of our store
+  const canon = { code: 'abc', shop: 'b3ab82-4.myshopify.com', state, timestamp: '1' };
+  const refused = await call('GET', '/auth/callback?' + signed(canon), { cookie: oauth });
+  assert.strictEqual(refused.status, 403);
+  assert(/b3ab82-4\.myshopify\.com/.test(await refused.text()), 'the page says which name Shopify sent');
+  process.env.SHOPIFY_STORE_ALIASES = ' https://B3AB82-4.myshopify.com/ ';
+  let usedHost = '';
+  axios.post = async url => { usedHost = url; return staff; };
+  assert.strictEqual((await call('GET', '/auth/callback?' + signed(canon), { cookie: oauth })).status, 302);
+  assert.strictEqual(usedHost, 'https://b3ab82-4.myshopify.com/admin/oauth/access_token');
+  assert.strictEqual((await call('GET', '/auth/callback?' + signed({ ...canon, shop: 'someone-else.myshopify.com' }), { cookie: oauth })).status, 403);
+  delete process.env.SHOPIFY_STORE_ALIASES;
   axios.post = async () => ({ data: { access_token: 'x' } });                                                      // no staff user
   assert.strictEqual((await call('GET', '/auth/callback?' + q(), { cookie: oauth })).status, 403);
   axios.post = async () => staff;
