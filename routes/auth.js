@@ -42,7 +42,9 @@ function loadToken() {
 
 // ── Helpers for the login and the reconnect ───────────────────────────────────
 const appUrl = () => (process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
-const storeHost = () => String(process.env.SHOPIFY_STORE || '').trim().toLowerCase();
+// SHOPIFY_STORE as a bare host name: no https://, no trailing slash or path
+const cleanHost = v => String(v || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+const storeHost = () => cleanHost(process.env.SHOPIFY_STORE);
 // Only a path on this site can be used to come back to (no //evil.com, no full addresses)
 const safeReturn = r => (typeof r === 'string' && /^\/(?![/\\])/.test(r) && !r.startsWith('/auth/') ? r : '/');
 
@@ -95,8 +97,10 @@ router.get('/callback', async (req, res) => {
   if (!hmacOk(req.query, process.env.SHOPIFY_API_SECRET)) {
     return res.status(403).type('html').send('The signature from Shopify did not check out. ' + again);
   }
-  if (String(shop || '').toLowerCase() !== storeHost()) {
-    return res.status(403).type('html').send('This login is for a different store. ' + again);
+  if (cleanHost(shop) !== storeHost()) {
+    console.warn(`[login] refused: Shopify returned shop "${cleanHost(shop)}", the server expects "${storeHost()}"`);
+    // store addresses are not secret; showing both makes a wrong SHOPIFY_STORE easy to fix
+    return res.status(403).type('html').send(`This login is for a different store.<br>Shopify says: <b>${String(cleanHost(shop)).replace(/[^a-z0-9.-]/g, '')}</b><br>This app expects (SHOPIFY_STORE): <b>${storeHost().replace(/[^a-z0-9.-]/g, '')}</b>` + again);
   }
   const secret = process.env.SHOPIFY_API_SECRET;
   const exchange = () => axios.post(`https://${storeHost()}/admin/oauth/access_token`, { client_id: process.env.SHOPIFY_API_KEY, client_secret: secret, code });
