@@ -19,7 +19,7 @@ function saveToken(token) {
     console.log('✅ Token saved to file and env var.');
   } catch (e) {
     console.warn('⚠️  Could not write token file (ephemeral FS?). Token is set in env var for this process only.');
-    console.warn('   → Copy the token from /auth/token?reveal=1 into your Render SHOPIFY_ACCESS_TOKEN env var to make it permanent.');
+    console.warn('   → Copy the token shown on the page after reconnecting into your Render SHOPIFY_ACCESS_TOKEN env var to make it permanent.');
   }
 }
 
@@ -58,6 +58,22 @@ router.get('/', (req, res) => {
   res.redirect(authUrl);
 });
 
+const escapeHtml = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Shown once after reconnecting: the token to paste into Render, then on to the tool */
+function tokenPage(token) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Shopify connected</title>
+<style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6e8ee;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6}
+code{display:block;margin:10px 0;padding:10px 12px;background:#1c1f2b;border-radius:8px;word-break:break-all;font-size:13px}
+button,a.btn{font:inherit;font-size:13px;padding:6px 14px;border-radius:8px;border:1px solid #4b5170;background:transparent;color:#e6e8ee;cursor:pointer;text-decoration:none;display:inline-block;margin-right:8px}</style></head><body>
+<h2>Shopify connected</h2>
+<p><b>Save this token now.</b> This page shows it once and it cannot be shown again. Render restarts wipe the saved copy, so add it in Render as <b>SHOPIFY_ACCESS_TOKEN</b>.</p>
+<code id="tok">${escapeHtml(token)}</code>
+<button onclick="navigator.clipboard.writeText(document.getElementById('tok').textContent).then(()=>this.textContent='Copied!')">Copy token</button>
+<a class="btn" href="/?connected=true">Continue to the tool</a>
+</body></html>`;
+}
+
 // ── GET /auth/callback ────────────────────────────────────────────────────────
 // Shopify redirects here after the user approves
 router.get('/callback', async (req, res) => {
@@ -92,7 +108,11 @@ router.get('/callback', async (req, res) => {
     saveToken(accessToken);
 
     console.log(`✅ Shopify OAuth complete. Access token saved.`);
-    res.redirect('/?connected=true');
+    // The new token is shown once, here, to the person who has just approved the app in Shopify.
+    // It is never written to the logs, and the page is not cached.
+    res.set('Cache-Control', 'no-store');
+    res.set('Pragma', 'no-cache');
+    res.type('html').send(tokenPage(accessToken));
 
   } catch (err) {
     console.error('OAuth callback error:', err.response?.data || err.message);
@@ -104,18 +124,6 @@ router.get('/callback', async (req, res) => {
 router.get('/status', (req, res) => {
   const token = loadToken();
   res.json({ connected: !!token });
-});
-
-// ── GET /auth/token ───────────────────────────────────────────────────────────
-// Returns the current access token so it can be copied into Render env vars.
-// Only the first/last 4 chars are sent by default; pass ?reveal=1 to get full token.
-router.get('/token', (req, res) => {
-  const token = loadToken();
-  if (!token) return res.json({ token: null });
-  if (req.query.reveal === '1') return res.json({ token });
-  // Masked preview so user can confirm it loaded without exposing it in screenshots
-  const masked = token.slice(0, 4) + '•'.repeat(Math.max(0, token.length - 8)) + token.slice(-4);
-  res.json({ token: masked });
 });
 
 // ── GET /auth/disconnect ──────────────────────────────────────────────────────
