@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Google sale prices</title>
+<style>
+  :root { --bg:#0f1117; --surface:#1a1d27; --surface2:#222636; --border:#2e3248; --accent:#6366f1; --danger:#ef4444; --success:#22c55e; --warning:#f59e0b; --text:#e2e8f0; --muted:#94a3b8; --radius:10px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; font-size: 14px; line-height: 1.5; padding: 32px 20px 60px; }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; flex-wrap: wrap; }
+  header .logo { width: 42px; height: 42px; background: var(--accent); border-radius: 10px; display: grid; place-items: center; font-size: 22px; }
+  header h1 { font-size: 20px; } header p { color: var(--muted); font-size: 13px; }
+  header a.back { margin-left: auto; color: #818cf8; font-size: 13px; text-decoration: none; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .tile { background: var(--surface2); border-radius: 8px; padding: 10px 14px; }
+  .tile b { display: block; font-size: 18px; } .tile span { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  button { font: inherit; font-weight: 600; font-size: 13px; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: var(--surface2); color: var(--text); }
+  button:disabled { opacity: .5; cursor: default; }
+  .warn { border: 1px solid rgba(245,158,11,.4); background: rgba(245,158,11,.08); border-radius: 8px; padding: 10px 14px; margin-top: 12px; font-size: 13px; }
+  .bad { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.08); }
+  .ok { color: var(--success); } .muted { color: var(--muted); }
+  code { display: block; background: var(--surface2); border-radius: 8px; padding: 8px 12px; word-break: break-all; font-size: 12px; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); } th { color: var(--muted); font-size: 12px; } .n { text-align: right; }
+  label.chk { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; cursor: pointer; }
+</style>
+<script src="/auth-guard.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">🛒</div>
+    <div><h1>Google sale prices</h1><p>Tells Google the price customers really pay while a sitewide offer (e.g. BOX15) is on. Shopify prices are not changed.</p></div>
+    <a class="back" href="/">← Back to Urban Deco tool</a>
+  </header>
+
+  <div class="card">
+    <h2>Now</h2>
+    <div class="grid" id="tiles"><div class="muted">Loading…</div></div>
+    <div id="warnings"></div>
+  </div>
+
+  <div class="card">
+    <h2>Check or rebuild</h2>
+    <p class="muted" style="margin-bottom:12px">The file is built by itself every day at 03:30 UTC. Use <b>Preview</b> to see what a build would do (nothing is saved). Use <b>Rebuild now</b> after you change a price, start a new sale or change an offer's percentage; then fetch the file in Merchant Center.</p>
+    <div class="row">
+      <button id="btnPreview" class="secondary">Preview</button>
+      <button id="btnRebuild">Rebuild now</button>
+      <label class="chk"><input type="checkbox" id="force"> Approve a big change in the number of items</label>
+    </div>
+    <div id="msg" class="muted" style="margin-top:12px"></div>
+    <div id="sample"></div>
+  </div>
+
+  <div class="card">
+    <h2>The link for Merchant Center</h2>
+    <p class="muted">Google downloads the file from this link once a day. It has its own key, so keep it private.</p>
+    <button id="btnLink" class="secondary" style="margin-top:10px">Show link</button>
+    <div id="link"></div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const when = iso => iso ? new Date(iso).toLocaleString('en-GB') : '—';
+let status = null;
+
+async function api(path, body) {
+  const res = await fetch('/api/google-feed' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok && !d.state) throw new Error(d.error || ('HTTP ' + res.status));
+  return d;
+}
+
+async function load() {
+  try {
+    status = await api('/status');
+    const modeText = !status.hasFile ? 'No file yet' : status.mode === 'on' ? 'Sale price ON' : 'Offer off (end dates in the past)';
+    $('tiles').innerHTML = [
+      ['Offer', status.offer ? `${esc(status.offer.title)} · ${status.offer.percent}%` : '—'],
+      ['File', modeText], ['Items in the file', status.count || 0],
+      ['Last build', when(status.builtAt)], ['Last download by Google', when(status.lastDownloadAt)],
+      ['Link key', status.keySet ? 'Set' : 'NOT SET (add GOOGLE_FEED_KEY on Render)'],
+    ].map(([k, v]) => `<div class="tile"><span>${k}</span><b style="font-size:15px">${v}</b></div>`).join('');
+    $('warnings').innerHTML = (status.warnings || []).map(w => `<div class="warn bad">${esc(w)}</div>`).join('');
+    $('btnRebuild').disabled = status.building;
+  } catch (e) { $('tiles').innerHTML = `<div class="warn bad">${esc(e.message)}</div>`; }
+}
+
+function show(r, verb) {
+  const lines = [];
+  if (r.state === 'built') lines.push(`<span class="ok">${verb} ${r.count} items from ${r.products} products (${esc(r.offer.title)}, ${r.offer.percent}%).</span>`);
+  if (r.state === 'offer-off') lines.push(`No offer is on. ${r.published ? 'The file now has end dates in the past, so Google drops the sale prices at its next download.' : 'Rebuild would publish a file with end dates in the past.'}`);
+  if (r.state === 'no-offer') lines.push('No offer is on and the file is already off. Nothing to do.');
+  if (r.state === 'conflict' || r.state === 'kept') lines.push('<b>The last good file was kept.</b>');
+  $('msg').innerHTML = lines.join('<br>') + (r.problems || []).map(p => `<div class="warn bad">${esc(p.message)}</div>`).join('');
+  $('sample').innerHTML = (r.sample && r.sample.length) ? `<table><tr><th>Item id</th><th class="n">Shopify price</th><th class="n">Sale price</th><th>Also sends price</th></tr>${
+    r.sample.map(s => `<tr><td>${esc(s.id)}</td><td class="n">£${s.price.toFixed(2)}</td><td class="n">£${s.sale.toFixed(2)}</td><td>${s.sendPrice ? 'yes (compare-at product)' : ''}</td></tr>`).join('')}</table><p class="muted" style="margin-top:6px">First 20 items only.</p>` : '';
+}
+
+async function run(path, body, verb, btn) {
+  btn.disabled = true; $('msg').textContent = 'Working… reading every product from Shopify can take a few minutes.'; $('sample').innerHTML = '';
+  try { show(await api(path, body), verb); } catch (e) { $('msg').innerHTML = `<div class="warn bad">${esc(e.message)}</div>`; }
+  btn.disabled = false; load();
+}
+$('btnPreview').onclick = () => run('/preview', {}, 'Would build', $('btnPreview'));
+$('btnRebuild').onclick = () => {
+  if (!confirm('Publish a new file now? Google will use it at its next download.')) return;
+  run('/rebuild', { force: $('force').checked }, 'Built', $('btnRebuild'));
+};
+$('btnLink').onclick = async () => {
+  if (!status || !status.feedUrl) { $('link').innerHTML = '<div class="warn bad">The link needs GOOGLE_FEED_KEY and APP_URL on Render.</div>'; return; }
+  $('link').innerHTML = `<code id="url">${esc(status.feedUrl)}</code><button class="secondary" style="margin-top:8px" onclick="navigator.clipboard.writeText(document.getElementById('url').textContent).then(()=>this.textContent='Copied!')">Copy link</button>`;
+};
+load();
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@ process.env.SHOPIFY_STORE = 'urban.myshopify.com';
 process.env.SHOPIFY_API_KEY = 'key123';
 process.env.SHOPIFY_API_SECRET = 'api-secret';
 process.env.APP_URL = 'https://app.test';
+process.env.GOOGLE_FEED_KEY = 'feed-key-1';
 delete process.env.ALLOWED_EMAILS;
 delete process.env.LOCAL_NO_LOGIN;
 delete process.env.RENDER;
@@ -40,7 +41,7 @@ assert.strictEqual(run({ SESSION_SECRET: 's', CRON_SECRET: '' }, { path: '/api/x
 assert.strictEqual(run({ ...base, LOCAL_NO_LOGIN: 'true' }, { path: '/', method: 'GET', headers: {} }).next, true);            // local only
 assert.strictEqual(run({ ...base, LOCAL_NO_LOGIN: 'true', RENDER: 'true' }, { path: '/', method: 'GET', headers: {} }).status, 302);
 assert.strictEqual(run({ ...base, LOCAL_NO_LOGIN: 'true', RENDER_EXTERNAL_URL: 'https://x' }, { path: '/api/a', method: 'GET', headers: {} }).status, 401);
-assert.deepStrictEqual([...OPEN].sort(), ['/auth/callback', '/auth/logged-out', '/auth/login', '/health']);
+assert.deepStrictEqual([...OPEN].sort(), ['/api/google-feed/sale-prices.txt', '/auth/callback', '/auth/logged-out', '/auth/login', '/health']);
 
 // ── the whole app ───────────────────────────────────────────────────────────────────────────
 const app = require('../server');
@@ -71,6 +72,7 @@ function allRoutes(stack = app._router.stack, prefix = '', out = []) {
   let closed = 0;
   for (const [m, p] of routes) {
     const res = await call(m, p);
+    if (p === '/api/google-feed/sale-prices.txt') { assert.strictEqual(await res.text(), 'Unauthorised', 'the Google file link answers with its own key check, not the login'); continue; }
     if (open.has(p)) { assert(res.status !== 401 && res.status !== 503, `${m} ${p} should be open`); continue; }
     const ok = res.status === 401 || (res.status === 302 && (res.headers.get('location') || '').startsWith('/auth/login'));
     assert(ok, `${m} ${p} is NOT closed without a login (HTTP ${res.status})`);

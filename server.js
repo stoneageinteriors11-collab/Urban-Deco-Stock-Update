@@ -45,6 +45,7 @@ app.use('/api/rename', require('./routes/rename'));
 app.use('/api/richmond', require('./routes/richmondprice'));
 app.use('/api/catalog', require('./routes/catalog'));
 app.use('/api/stock-pricing', require('./routes/stockpricing'));
+app.use('/api/google-feed', require('./routes/googlefeed'));
 
 // ── Health check ──────────────────────────────────────────────────────────────
 app.get('/health', (req, res) => res.json({ status: 'ok', time: new Date().toISOString() }));

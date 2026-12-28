@@ -6,11 +6,12 @@
  *   /health                          keep-awake pings and the wake-up call of the GitHub jobs
  *   /auth/login, /auth/callback      they are the login (the callback is also the reconnect return address)
  *   /auth/logged-out                 the page shown after Log out
+ *   /api/google-feed/sale-prices.txt the file Google downloads (it has its own key, GOOGLE_FEED_KEY)
  * A correct x-cron-secret header is accepted for /api calls (the GitHub jobs and the app's own calls to itself).
  */
 const { safeEqual, getSession } = require('./session');
 
-const OPEN = new Set(['/health', '/auth/login', '/auth/callback', '/auth/logged-out']);
+const OPEN = new Set(['/health', '/auth/login', '/auth/callback', '/auth/logged-out', '/api/google-feed/sale-prices.txt']);
 
 /** Why the app must stay closed (a secret is missing), or '' when it is fine to run */
 function setupProblem(env = process.env) {

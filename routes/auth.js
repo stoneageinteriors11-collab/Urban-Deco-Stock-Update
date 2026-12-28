@@ -68,7 +68,7 @@ function toShopify(req, res, mode, returnTo) {
   const redirect = `${appUrl()}/auth/callback`;
   // A staff login asks for the smallest scope and a per-user (online) token; a reconnect asks for the app's scopes
   const scopes = mode === 'login' ? 'read_products'
-    : (process.env.SCOPES || 'read_products,write_products,read_locations,read_inventory,write_inventory,read_files,write_files,read_publications,write_publications');
+    : (process.env.SCOPES || 'read_products,write_products,read_locations,read_inventory,write_inventory,read_files,write_files,read_publications,write_publications,read_discounts');
   const url = `https://${shop}/admin/oauth/authorize?client_id=${encodeURIComponent(apiKey)}&scope=${encodeURIComponent(scopes)}` +
     `&redirect_uri=${encodeURIComponent(redirect)}&state=${nonce}` + (mode === 'login' ? '&grant_options%5B%5D=per-user' : '');
   res.set('Cache-Control', 'no-store');

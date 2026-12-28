@@ -1,0 +1,37 @@
+name: Google sale price feed
+
+# Builds the sale price file for Google once a day. Stock sync runs at 00:00, 06:00, 12:00 and 18:00 UTC, so this is kept clear of it.
+# Google downloads the file at 05:00 UTC; the build is at 03:30 UTC because GitHub schedules can start late.
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the sale price file
+        run: |
+          bash .github/scripts/call-render.sh /api/google-feed/scheduled-build '{}'
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+
+      # Render's free plan sleeps after 15 minutes without a request. Keep it awake until about 06:00 UTC
+      # so it is up when Google comes for the file. A manual run stops after 20 minutes.
+      - name: Keep Render awake for Google's download
+        if: ${{ !cancelled() }}
+        run: |
+          end=$(date -u -d 'today 06:00' +%s)
+          now=$(date -u +%s)
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "$now" -gt "$end" ]; then end=$((now + 1200)); fi
+          while [ "$(date -u +%s)" -lt "$end" ]; do
+            curl -s -o /dev/null -w 'ping HTTP %{http_code}\n' --max-time 60 "${RENDER_APP_URL%/}/health" || true
+            sleep 240
+          done
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
