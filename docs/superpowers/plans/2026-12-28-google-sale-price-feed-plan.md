@@ -1,6 +1,21 @@
 # Shopify login for the tool + Google sale price feed for Urban Deco
 
-Status: PLAN ONLY. Nothing is built. Waiting for approval.
+Status: nothing is built yet. To be carried out by Claude Code, one stage at a time.
+
+## How to run this plan (for Claude Code)
+Stop after each stage, say what changed and what the owner must do, and wait for the owner's go-ahead.
+1. **Stage 1 = A1.** Remove the token route and banner. Small, goes live on its own, first.
+2. **Stage 2 = A2.** Shopify login. The owner adds the Render secrets and deploys the callback address before the code goes live.
+3. **Stage 3 = A3.** Replace the token. Owner steps only: guide, don't do. Not before Stage 2 is checked on the live site.
+4. **Stage 4 = Part B.** The Google price file.
+
+Rules:
+- Put changed files in `Claude outputs/<stage>/new/` and originals in `/backup/`. Do not write over project files. The owner pastes them in, commits and pushes.
+- Do not print, log or commit anything from `.env`. Ask the owner to set secrets in Render.
+- `utils/richmondPrices.js` and `test/richmondPrices.test.js` had uncommitted changes on 28 Dec. Leave them alone.
+- Settle the "to confirm" points of a stage before writing its code.
+- Run the existing tests and the new ones before handing over. Do not run anything against the live store except read-only previews.
+- One-line commit message per stage.
 
 Two parts, in this order:
 - **Part A: security.** Hide the Shopify token, and open the tool only after a valid Shopify login.
@@ -174,7 +189,12 @@ Render wipes the disk on every restart, so a file kept only on disk would vanish
 3. Render environment: add `GOOGLE_FEED_KEY` (long random text, different from `CRON_SECRET`).
 4. Merchant Center: turn on the "Advanced data source management" add-on, then Data sources > Supplemental sources > Add supplemental product data > link to a file. Paste the link, set Daily 05:00 UTC, link it to the Simprosys source.
 5. Remove the manually uploaded BOX15 file if it was added, so two files don't compete.
-6. Put an end date on every sale in Shopify.
+6. End dates on discounts are optional. The owner usually does NOT set one, so the tool must work fully without it: each daily build moves the 96 hour expiry forward while the discount is active.
+7. The owner always has an offer running: one sale is swapped for the next (BLACK15, PRE15, BOX15 ...), it is not switched off.
+   - New offer with the SAME %: nothing to do, prices are the same.
+   - New offer with a DIFFERENT %: change the discount and the theme's UD Offer %, press "Rebuild now", then fetch the file in Merchant Center.
+   - Two sitewide offers active at once during a swap: keep the last good file and show a clear message naming both. The next build picks up the new one once the old one is off.
+   - The "offer off" file stays only as a safety net.
 
 ## Tests
 - Offer picking: BOX15 chosen, trade discounts ignored, none, two at once, ended, scheduled.

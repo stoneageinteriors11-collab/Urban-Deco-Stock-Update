@@ -76,7 +76,7 @@ router.post('/raw', async (req, res) => {
     const raw = await R.fetchRaw(cfg, m => send({ type: 'status', message: m }));
     fs.mkdirSync(path.dirname(RAW_FILE), { recursive: true });
     fs.writeFileSync(RAW_FILE, JSON.stringify(raw));
-    send({ type: 'done', items: Object.fromEntries(Object.entries(raw.modes).map(([k, v]) => [k, v.length])), at: raw.fetchedAt });
+    send({ type: 'done', items: { pricing: raw.pricing.length }, at: raw.fetchedAt });
   } catch (e) { logRunError('richmond: raw response', {}, e); send({ type: 'error', message: e.message }); }
   end();
 });
