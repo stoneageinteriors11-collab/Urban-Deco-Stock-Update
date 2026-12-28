@@ -67,6 +67,13 @@ assert.strictEqual(G.buildItems(all, products, new Set(), NOW).length, 4);     /
 const byProduct = Object.assign({}, G.pickOffer([box], NOW).offer, { items: { kind: 'products', productIds: ['gid://shopify/Product/3'] } });
 assert.deepStrictEqual(G.buildItems(byProduct, products, new Set(), NOW).map(i => i.id), ['shopify_GB_3_31']);
 
+// a £0.00 variant is left out (and counted) instead of blocking the whole build
+const zero = { id: 'gid://shopify/Product/7', status: 'ACTIVE', published: true, variants: [{ id: 'gid://shopify/ProductVariant/70', price: '0.00', compareAt: null }, { id: 'gid://shopify/ProductVariant/71', price: '100.00', compareAt: null }] };
+const stats = {};
+const withZero = G.buildItems(Object.assign({}, G.pickOffer([box], NOW).offer, { items: { kind: 'all' } }), [zero], new Set(), NOW, stats);
+assert.deepStrictEqual(withZero.map(i => i.id), ['shopify_GB_7_71']);
+assert.strictEqual(stats.zeroPrice.length, 1);
+
 // ── the file ────────────────────────────────────────────────────────────────────────────────
 const text = G.fileText(items);
 const lines = text.trim().split('\n');

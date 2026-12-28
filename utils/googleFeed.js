@@ -57,7 +57,7 @@ function pickOffer(nodes, now = Date.now()) {
  * inCollections: Set of product ids that are in the discount's collection(s) (for a collection discount)
  * Only ACTIVE, published products in the discount's scope. Richmond Interiors etc. are simply not in the collection.
  */
-function buildItems(offer, products, inCollections = new Set(), now = Date.now()) {
+function buildItems(offer, products, inCollections = new Set(), now = Date.now(), stats = {}) {
   const start = offer.startsAt || now - 24 * HOURS;
   const end = Math.min(offer.endsAt || Infinity, now + WINDOW_MS);
   const inScope = p => offer.items.kind === 'all' ? true : offer.items.kind === 'collections' ? inCollections.has(p.id) : offer.items.productIds.includes(p.id);
@@ -67,6 +67,8 @@ function buildItems(offer, products, inCollections = new Set(), now = Date.now()
     for (const v of p.variants) {
       const price = penceOf(v.price);
       if (!Number.isFinite(price)) continue;
+      // a £0.00 variant (e.g. a package priced through its parts) cannot have a sale price: left out, and counted
+      if (price <= 0) { (stats.zeroPrice = stats.zeroPrice || []).push(`${p.id} / ${v.id}`); continue; }
       const compareAt = v.compareAt ? penceOf(v.compareAt) : 0;
       items.push({ id: `shopify_${COUNTRY}_${idOf(p.id)}_${idOf(v.id)}`, productId: p.id, price, sale: salePence(price, offer.percent100),
         // a real compare-at price: Simprosys sends it as the normal price, so the file also says what the page shows

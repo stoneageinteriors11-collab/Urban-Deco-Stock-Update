@@ -144,18 +144,20 @@ async function runBuild({ publish, force = false }) {
     const offer = pick.offer;
     const { products, complete, expected } = await readProducts(client);
     const members = offer.items.kind === 'collections' ? await readCollectionMembers(client, offer.items.collectionIds) : new Set();
-    const items = G.buildItems(offer, products, members);
+    const stats = {};
+    const items = G.buildItems(offer, products, members, Date.now(), stats);
+    const notes = stats.zeroPrice ? [`${stats.zeroPrice.length} item(s) with a £0.00 price were left out of the file (a £0.00 item cannot have a sale price).`] : [];
     const text = G.fileText(items);
     const problems = G.safetyChecks({ items, offer, lastCount: st.mode === 'on' ? st.count : 0, readComplete: complete, force });
     if (!complete) problems[0].message += ` (read ${products.length} of ${expected} products)`;
     const sample = items.slice(0, 20).map(i => ({ id: i.id, price: i.price / 100, sale: i.sale / 100, sendPrice: i.sendPrice }));
     const info = { title: offer.title, percent: offer.percent100 / 100 };
-    if (problems.length) return { state: 'kept', published: false, offer: info, count: items.length, problems, sample };
+    if (problems.length) return { state: 'kept', published: false, offer: info, count: items.length, problems, notes, sample };
     if (publish) {
       Object.assign(st, { text, mode: 'on', builtAt: new Date().toISOString(), offer: info, count: items.length });
       await saveCopy(client);
     }
-    return { state: 'built', published: !!publish, offer: info, count: items.length, products: new Set(items.map(i => i.productId)).size, problems: [], sample };
+    return { state: 'built', published: !!publish, offer: info, count: items.length, products: new Set(items.map(i => i.productId)).size, problems: [], notes, sample };
   } finally { building = false; S.stopKeepAwake(); }
 }
 
