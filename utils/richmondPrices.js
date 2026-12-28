@@ -1,16 +1,15 @@
 /**
  * Richmond Interiors price check (read-only).
- *   Richmond API (Enterboost)  item.code            = CFS product code (e.g. 210238)
+ *   Richmond Integration API V2 /products/pricing   itemCode = CFS product code (e.g. 210238), itemCodeOld = the previous number
  *   CFS feed, brandId 212      productCode → productId (and variants)
  *   Shopify                    SKU UD-{productId}[-{variantId}]
  * So: Richmond code → CFS feed → SKU → the Shopify variant's price.
- * Richmond renumbers items: the new number is `code`, the old one `code_Old`. CFS may still hold the old one, so both are tried.
+ * Richmond renumbers items: the new number is `itemCode`, the old one `itemCodeOld`. CFS may still hold the old one, so both are tried.
  */
 const axios = require('axios');
 
-const API = 'https://myrichmond.enterboost.app/connectors/EnterBoostRichmond/datasource/spMyRichmondItemslist/query';
+const API = 'https://richmondinteriors.nl/api/v2/products/pricing';
 const FEED = 'https://www.choicefurnituresuperstore.co.uk/productVariantStockJsonCFS.php?brandId=212';
-const PAGE = 250, MAX_PAGES = 40;
 // Richmond's four prices: purchase (what we pay) and RRP (the shop price), each with its discounted version
 const PRICE_FIELDS = [['purchase', 'localCurrencyPrice'], ['purchaseDiscount', 'localCurrencyDiscountPrice'],
   ['rrp', 'localCurrencyRetailPrice'], ['rrpDiscount', 'localCurrencyDiscountRetailPrice']];
@@ -23,19 +22,16 @@ function parsePrice(v) {
 }
 
 function config(env = process.env) {
-  const cfg = { token: env.RICHMOND_TOKEN, customerId: env.RICHMOND_CUSTOMER_ID, userId: env.RICHMOND_USER_ID };
-  const missing = Object.entries({ RICHMOND_TOKEN: cfg.token, RICHMOND_CUSTOMER_ID: cfg.customerId, RICHMOND_USER_ID: cfg.userId }).filter(([, v]) => !v).map(([k]) => k);
-  return { cfg, missing };
+  const cfg = { token: env.RICHMOND_API_KEY };
+  return { cfg, missing: cfg.token ? [] : ['RICHMOND_API_KEY'] };
 }
 
-async function fetchPage(cfg, page, customer, http) {
-  const params = new URLSearchParams({ customerId: cfg.customerId, showCustomerPrice: customer ? 'true' : 'false',
-    params: JSON.stringify({ extraFilter: '{}', userId: cfg.userId }), pageSize: String(PAGE), page: String(page) });
-  const res = await http.get(`${API}?${params}`, { headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' }, timeout: 60000, validateStatus: () => true });
-  if (res.status === 401 || res.status === 403) throw new Error('Richmond refused the token (HTTP ' + res.status + '). It has probably expired: put a new RICHMOND_TOKEN in .env and on Render.');
-  const d = res.data;
-  if (res.status !== 200 || !d || !Array.isArray(d.data) || d.total === undefined || (d.errors && d.errors.length)) throw new Error(`Unexpected Richmond response (HTTP ${res.status})`);
-  return d;
+/** One call returns every item (Richmond Integration API V2, /products/pricing) */
+async function fetchPricing(cfg, http) {
+  const res = await http.get(API, { headers: { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' }, timeout: 120000, validateStatus: () => true });
+  if (res.status === 401 || res.status === 403) throw new Error('Richmond refused the API key (HTTP ' + res.status + '). Generate a new one at MyRichmond.shop and put it in RICHMOND_API_KEY in .env and on Render.');
+  if (res.status !== 200 || !Array.isArray(res.data)) throw new Error(`Unexpected Richmond response (HTTP ${res.status}${res.data && res.data.errorMessage ? ': ' + res.data.errorMessage : ''})`);
+  return res.data;
 }
 
 /**
@@ -48,52 +44,32 @@ function chooseRrp(rrp, rrpDiscount) {
   return { price: null, source: '' };
 }
 
-/** Every item, both price modes → Map(code → { code, name, list (= the price to use), customer, ean, purchase, purchaseDiscount, rrp, rrpDiscount, priceSource }) */
-async function fetchRichmond(cfg, progress = () => {}, http = axios, modes = [false, true]) {
+/** Every item → Map(itemCode → { code, codeOld, name, list (= the price to use), customer, ean, purchase, purchaseDiscount, rrp, rrpDiscount, priceSource, noGbp }) */
+async function fetchRichmond(cfg, progress = () => {}, http = axios) {
+  progress('Asking Richmond for the prices…');
+  const data = await fetchPricing(cfg, http);
   const items = new Map();
-  for (const customer of modes) {
-    let seen = 0;
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const d = await fetchPage(cfg, page, customer, http);
-      for (const x of d.data) {
-        const code = String(x.code ?? '').trim();
-        if (!code) continue;
-        const row = items.get(code) || { code, codeOld: String(x.code_Old ?? '').trim(), name: x.name || '', list: null, customer: null, ean: x.eanCode ? String(x.eanCode) : '',
-          purchase: null, purchaseDiscount: null, rrp: null, rrpDiscount: null, priceSource: '', salesList: null };
-        if (customer) row.customer = parsePrice(x.priceNet ?? x.priceGross);
-        else row.salesList = parsePrice(x.salesprice);
-        // the four prices (whichever price mode carries them; the first one found is kept)
-        for (const [key, field] of PRICE_FIELDS) if (row[key] === null) row[key] = parsePrice(x[field]);
-        items.set(code, row);
-      }
-      seen += d.data.length;
-      progress(`Richmond ${customer ? 'customer' : 'list'} prices: ${Math.min(seen, d.total)} of ${d.total}`);
-      if (!d.data.length || seen >= d.total) break;
-    }
-  }
-  for (const row of items.values()) {
+  for (const x of data) {
+    const code = String(x.itemCode ?? '').trim();
+    if (!code) continue;
+    const row = { code, codeOld: String(x.itemCodeOld ?? '').trim(), name: '', list: null, customer: null, ean: '', purchase: null, purchaseDiscount: null, rrp: null, rrpDiscount: null, priceSource: '', noGbp: false };
+    for (const [key, field] of PRICE_FIELDS) row[key] = parsePrice(x[field]);
+    // the pound fields are only sent when the reseller currency is not EUR: never fall back to the euro prices
+    row.noGbp = !PRICE_FIELDS.some(([, field]) => x[field] !== undefined && x[field] !== null);
     const c = chooseRrp(row.rrp, row.rrpDiscount);
-    row.list = c.price; row.priceSource = c.source;
-    // Richmond sent no RRP for this item: keep using its list price (salesprice) as before, and say so
-    if (row.list === null && row.salesList > 0) { row.list = row.salesList; row.priceSource = 'List price (no RRP sent)'; }
+    row.list = c.price; row.priceSource = c.source || (row.noGbp ? 'No GBP price sent' : '');
+    items.set(code, row);
   }
+  progress(`Richmond prices: ${items.size} items`);
   return items;
 }
 
-/** The raw API answer for every item, both price modes (for the "Download Richmond API response" button) */
-async function fetchRaw(cfg, progress = () => {}, http = axios, modes = [false, true]) {
-  const out = { fetchedAt: new Date().toISOString(), modes: {} };
-  for (const customer of modes) {
-    const all = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
-      const d = await fetchPage(cfg, page, customer, http);
-      all.push(...d.data);
-      progress(`Richmond ${customer ? 'customer' : 'list'} response: ${Math.min(all.length, d.total)} of ${d.total} items`);
-      if (!d.data.length || all.length >= d.total) break;
-    }
-    out.modes[customer ? 'customerPrices' : 'listPrices'] = all;
-  }
-  return out;
+/** The raw API answer (for the "Download Richmond API response" button) */
+async function fetchRaw(cfg, progress = () => {}, http = axios) {
+  progress('Asking Richmond for the prices…');
+  const pricing = await fetchPricing(cfg, http);
+  progress(`Richmond response: ${pricing.length} items`);
+  return { fetchedAt: new Date().toISOString(), pricing };
 }
 
 async function fetchFeed(http = axios) {
