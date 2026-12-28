@@ -40,6 +40,22 @@ function loadToken() {
   } catch { return null; }
 }
 
+const escapeHtml = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Shown once after reconnecting: the token to paste into Render, then on to the tool */
+function tokenPage(token) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>Shopify connected</title>
+<style>body{font-family:system-ui,sans-serif;background:#0f1117;color:#e6e8ee;max-width:640px;margin:48px auto;padding:0 20px;line-height:1.6}
+code{display:block;margin:10px 0;padding:10px 12px;background:#1c1f2b;border-radius:8px;word-break:break-all;font-size:13px}
+button,a.btn{font:inherit;font-size:13px;padding:6px 14px;border-radius:8px;border:1px solid #4b5170;background:transparent;color:#e6e8ee;cursor:pointer;text-decoration:none;display:inline-block;margin-right:8px}</style></head><body>
+<h2>Shopify connected</h2>
+<p><b>Save this token now.</b> This page shows it once and it cannot be shown again. Render restarts wipe the saved copy, so add it in Render as <b>SHOPIFY_ACCESS_TOKEN</b>.</p>
+<code id="tok">${escapeHtml(token)}</code>
+<button onclick="navigator.clipboard.writeText(document.getElementById('tok').textContent).then(()=>this.textContent='Copied!')">Copy token</button>
+<a class="btn" href="/?connected=true">Continue to the tool</a>
+</body></html>`;
+}
+
 // ── Helpers for the login and the reconnect ───────────────────────────────────
 const appUrl = () => (process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, '');
 // SHOPIFY_STORE as a bare host name: no https://, no trailing slash or path

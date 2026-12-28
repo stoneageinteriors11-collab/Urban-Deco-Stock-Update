@@ -186,6 +186,23 @@ function allRoutes(stack = app._router.stack, prefix = '', out = []) {
   const reState = reUrl.searchParams.get('state');
   const noLogin = await call('GET', '/auth/callback?' + q({ state: reState }), { cookie: reOauth });                // callback without a login
   assert.strictEqual(noLogin.status, 403);
+  // reconnect with a login: the new token is shown ONCE on the callback page, never logged, never cached
+  {
+    const fs = require('fs'), realWrite = fs.writeFileSync, oldToken = process.env.SHOPIFY_ACCESS_TOKEN;
+    fs.writeFileSync = (f, ...a) => (/\.shopify_token$/.test(String(f)) ? undefined : realWrite(f, ...a));   // do not touch the real token file
+    const logged = [], spies = ['log', 'warn', 'error'].map(k => { const orig = console[k]; console[k] = (...a) => logged.push(a.join(' ')); return [k, orig]; });
+    axios.post = async () => ({ data: { access_token: 'NEW_OFFLINE_TOKEN_<b>x</b>' } });
+    const reQ = signed({ code: 'abc', shop: 'urban.myshopify.com', state: reState, timestamp: '1' });
+    const done = await call('GET', '/auth/callback?' + reQ, { cookie: reOauth + '; ' + cookie });
+    const body = await done.text();
+    spies.forEach(([k, orig]) => { console[k] = orig; });
+    fs.writeFileSync = realWrite;
+    if (oldToken === undefined) delete process.env.SHOPIFY_ACCESS_TOKEN; else process.env.SHOPIFY_ACCESS_TOKEN = oldToken;
+    assert.strictEqual(done.status, 200, 'the callback must answer with the token page, got ' + done.status + ': ' + body.slice(0, 120));
+    assert(body.includes('NEW_OFFLINE_TOKEN_&lt;b&gt;x&lt;/b&gt;') && body.includes('SHOPIFY_ACCESS_TOKEN'), 'the page shows the token (escaped) and says where to put it');
+    assert.strictEqual(done.headers.get('cache-control'), 'no-store');
+    assert(!logged.join('\n').includes('NEW_OFFLINE_TOKEN'), 'the token must never be written to the logs');
+  }
   // disconnect is POST only and needs a login
   assert.strictEqual((await call('POST', '/auth/disconnect')).status, 401);
   assert.strictEqual((await call('GET', '/auth/disconnect')).status, 401);
